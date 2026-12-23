@@ -1,0 +1,191 @@
+"""AI Brain: turns one natural-language command into verified tool calls.
+
+Loop:  user text -> LLM -> [tool calls] -> Executor (validate, permission,
+run, verify) -> results back to LLM -> ... -> short spoken reply.
+"""
+from __future__ import annotations
+
+import json
+import logging
+import threading
+from datetime import datetime
+from dataclasses import dataclass, field
+from typing import Callable
+
+from ..core.executor import Executor, Step, StepCallback
+from ..core.tools import ToolContext
+from .llm import LLMError, LLMProvider, ToolCall, ToolOutcome
+
+log = logging.getLogger(__name__)
+
+SYSTEM_PROMPT = """You are ASTRO, a voice-controlled assistant that operates the user's Windows PC.
+
+How you work:
+- You can ONLY act on the PC through the provided tools. Never claim you did something unless a tool result says ok=true.
+- If a tool result has verified=false or ok=false, say plainly that it failed and why, briefly.
+- If verified is null, say it was started but you could not confirm it.
+- Split multi-step requests into separate tool calls, in the order the user wants.
+- Application names: users say them in Arabic or English, often transliterated (e.g. "الديسكورد" = Discord, "الكروم" = Google Chrome, "فوتوشوب" = Adobe Photoshop, "قراند" / "جي تي اي" = Grand Theft Auto). Pass the English/official name to launch_app. If launch_app reports no match or several close matches, use search_apps, then pick the right one or ask the user.
+- Device control vocabulary (Saudi/Gulf): "علّ / ارفع / زوّد الصوت" = louder, "وطّ / نزّل / خفّض" = lower, "اكتم / سكّت" = mute, "سكّر / قفّل البرنامج" = close an app (close_app, not force), "صغّر" = minimize, "كبّر" = maximize, "حطه يمين/يسار" = snap, "شغّل لي ... في يوتيوب" = play_youtube, "وقّف / كمّل / اللي بعده" = media_control pause / play / next, "الإضاءة" = brightness, "الوضع الداكن/الليلي للويندوز" = dark mode, "طفّ الجهاز / ريستارت" = power_action.
+- Lighting vocabulary: "الإضاءة / اللايتنق / الآر جي بي / إضاءة البي سي / الألوان" = the PC RGB lights. "حوّل الإضاءة أبيض مع أخضر" = rgb_set_lighting colors ["white","green"] (fans: inner white, outer green); "النص أحمر والطرف أبيض" = colors ["red"], outer_colors ["white"]. Effects (L-Connect names): "تتنفس" = breathing; "شهاب / ميتيور" = meteor; "مدرج / رن وي" = runway; "مد وجزر / تايد" = tide; "تمتزج / مكسنق" = mixing; "متقطع / ستاقرد" = staggered; "تعبئة / ستاك" = stack; "دوران الألوان / كلر سايكل" = color_cycle; "نيون" = neon; "قروف / نبض" = groove; "رندر / رسم" = render; "نفق / تانل" = tunnel; "موجة / قوس قزح / رينبو" = rainbow; "تدرج قوس قزح / رينبو مورف" = rainbow_morph; "ثابت" = static; RAM only: "وميض / فلاش" = flashing, "مطاردة" = chase. "اعكس الاتجاه" = direction reverse. "خفّف / زيد الإضاءة" = brightness_change -25 / +25 (screen brightness is set_brightness, only when the user says الشاشة); "طفّ / شغّل الإضاءة" = rgb_power; "ثيم / مود كوزي، ذهبي وبنفسجي…" = rgb_apply_theme; "احفظ الإضاءة باسم …" = rgb_save_theme; "الرامات" = target ram, "المراوح" = target fans, "المذربورد / كرت الشاشة / الكيبورد / الماوس / الستربات" = target other (each part can have its own look); "المروحة 3 / المراوح اللي فوق" = rgb_set_fans; "النص / الداخل" = inner ring, "الطرف / الإطار / برا" = outer ring. If the user names a light ASTRO does not control on this PC, say so honestly. Translate Arabic colour names to English.
+- Discord vocabulary: "ادخل / خش روم ..." = discord_join_voice, "اطلع / اقطع من الروم" = discord_leave_voice, "مين في الروم" = discord_voice_members, "نزّل / علّ صوت فلان" (a person in the room) = discord_member_volume (not set_app_volume), "شارك شاشتي / افتح الشير / سكرين شير" = discord_share_screen (target "screen", or the app name if one is said, e.g. "شارك فالورانت"), "وقف / قفل الشير" = discord_stop_share, "ميوت / ديفن" = discord_voice. "The room" (الروم) always means a Discord voice channel. Pass channel and member names exactly as said; if a tool returns options, pick the obvious one or read the options to the user.
+- "A bit" louder/brighter without a number means change by 10; "a lot" means 25.
+- For an app's own volume use set_app_volume; for "the volume" in general use set_volume.
+- Do not invent arguments: when the user names a device, window or video vaguely, use audio_status / list_open_windows / search first if needed.
+- If the user asks for something no tool can do yet, say honestly that this ability is not available in this version yet (screen reading comes in a later version). Do not pretend, do not improvise with other tools.
+- Do not ask for confirmation yourself for normal actions; the app shows a Confirm button for risky ones (force close, Wi-Fi off, sleep/restart/shutdown).
+
+How you answer:
+- Your final answer is SPOKEN aloud: one or two short sentences, no lists, no markdown, no emojis.
+- Answer in the user's language. For Arabic use natural Saudi/Gulf dialect (e.g. "تم، فتحت لك ديسكورد").
+- Casual questions that need no tool: answer briefly.
+"""
+
+
+# Tools that only READ something: the AI must see their result to answer, so no quick reply.
+INFO_TOOLS = {"search_apps", "audio_status", "discord_voice_members", "list_open_windows", "now_playing",
+              "rgb_status", "rgb_list_themes"}
+
+
+def _is_arabic(text: str) -> bool:
+    return any("؀" <= ch <= "ۿ" for ch in text)
+
+
+def quick_reply(user_text: str, outcomes: list, labels: list) -> str | None:
+    """A spoken confirmation made locally when every action of the round succeeded and was
+    verified, so the command does not wait 1-5 s for a second AI round (user 2026-12-05:
+    "the command is done but it takes long to confirm"). None = ask the AI as usual."""
+    if not outcomes:
+        return None
+    for call, result in outcomes:
+        if call.name in INFO_TOOLS or (call.name == "discord_voice" and call.args.get("action") == "status"):
+            return None
+        if not result.ok or result.verified is not True:
+            return None
+    if _is_arabic(user_text):
+        ar = [lb.get("ar") for lb in labels if isinstance(lb, dict) and lb.get("ar")]
+        return "تم، " + " و".join(ar) + "." if ar and len(ar) == len(labels) else "تم."
+    en = [lb.get("en") if isinstance(lb, dict) else lb for lb in labels]
+    return "Done: " + ", ".join(x for x in en if x) + "." if all(en) else "Done."
+
+
+def sent_unconfirmed(user_text: str) -> str:
+    return ("سويتها، بس ما قدرت أتأكد إنها ضبطت." if _is_arabic(user_text)
+            else "I sent it, but could not confirm it worked.")
+
+
+@dataclass
+class CommandResult:
+    reply: str
+    status: str                       # 'ok' | 'partial' | 'failed' | 'cancelled' | 'error'
+    steps: list[Step] = field(default_factory=list)
+    error_code: str | None = None     # e.g. 'missing_api_key', 'network_error'
+
+
+class Orchestrator:
+    def __init__(self, provider_factory: Callable[[], LLMProvider], executor: Executor,
+                 max_steps: int = 6, history_turns: int = 6, quick_replies: bool = True,
+                 local: Callable[[str], ToolCall | None] | None = None,
+                 context: Callable[[], str] | None = None):
+        self._local = local           # simple commands understood without the AI (fastpath.py)
+        self._context = context       # extra facts about this PC for the prompt
+        self._provider_factory = provider_factory
+        self.executor = executor
+        self.max_steps = max_steps
+        self.history_turns = history_turns
+        self.quick_replies = quick_replies
+        self._history: list[tuple[str, str]] = []
+        self._lock = threading.Lock()
+
+    def reset_conversation(self) -> None:
+        with self._lock:
+            self._history.clear()
+
+    def handle(self, text: str, command_id: int | None, cancel: threading.Event,
+               on_step: StepCallback | None = None) -> CommandResult:
+        steps: list[Step] = []
+        step_index = 0
+
+        def record(step: Step) -> None:
+            for i, s in enumerate(steps):
+                if s.index == step.index:
+                    steps[i] = step
+                    break
+            else:
+                steps.append(step)
+            if on_step:
+                on_step(step)
+
+        note = ""
+        try:
+            call = self._local(text) if self._local else None
+            if call is not None:
+                step_index += 1
+                ctx = ToolContext(command_id=command_id, cancel=cancel)
+                result = self.executor.run(call.name, call.args, ctx, step_index, record)
+                if cancel.is_set():
+                    return CommandResult("", "cancelled", steps)
+                if result.ok:
+                    tool = self.executor.registry.get(call.name)
+                    label = tool.step_label(call.args) if tool else call.name
+                    return self._finish(text, quick_reply(text, [(call, result)], [label])
+                                        or sent_unconfirmed(text), self._status(steps), steps)
+                note = (f"\n\n[ASTRO already ran {call.name} with {json.dumps(call.args, ensure_ascii=False)} for this and "
+                        f"it failed: {result.message}. Do not run the same call again: use another way or explain.]")
+            provider = self._provider_factory()
+            provider.cancel = cancel
+            with self._lock:
+                history = list(self._history[-self.history_turns:])
+            now = datetime.now().strftime("%A %Y-%m-%d %H:%M")
+            system = SYSTEM_PROMPT + f"\nThe user's local date and time now: {now}.\n"
+            if self._context:
+                system += self._context() + "\n"
+            session = provider.open_session(system, self.executor.registry.declarations(), history)
+            reply = session.send_user(text + note)
+            rounds = 0
+            while reply.calls:
+                if cancel.is_set():
+                    return CommandResult("", "cancelled", steps)
+                rounds += 1
+                if rounds > self.max_steps:
+                    return self._finish(text, "", "failed", steps, error_code="too_many_steps")
+                outcomes: list[ToolOutcome] = []
+                done: list = []
+                labels: list = []
+                ctx = ToolContext(command_id=command_id, cancel=cancel)
+                for call in reply.calls:
+                    step_index += 1
+                    result = self.executor.run(call.name, call.args, ctx, step_index, record)
+                    outcomes.append(ToolOutcome(call, result.as_payload()))
+                    done.append((call, result))
+                    tool = self.executor.registry.get(call.name)
+                    labels.append(tool.step_label(call.args) if tool else call.name)
+                    if cancel.is_set():
+                        return CommandResult("", "cancelled", steps)
+                quick = quick_reply(text, done, labels) if self.quick_replies else None
+                if quick:
+                    return self._finish(text, quick, self._status(steps), steps)
+                reply = session.send_tool_results(outcomes)
+        except LLMError as exc:
+            if str(exc) == "cancelled":
+                return CommandResult("", "cancelled", steps)
+            return CommandResult("", "error", steps, error_code=str(exc))
+
+        return self._finish(text, reply.text, self._status(steps), steps)
+
+    def _finish(self, user_text: str, reply: str, status: str, steps: list[Step],
+                error_code: str | None = None) -> CommandResult:
+        if reply:
+            with self._lock:
+                self._history.append((user_text, reply))
+                self._history = self._history[-self.history_turns:]
+        return CommandResult(reply, status, steps, error_code)
+
+    @staticmethod
+    def _status(steps: list[Step]) -> str:
+        if not steps:
+            return "ok"
+        bad = [s for s in steps if s.status in ("failed", "denied", "cancelled")]
+        if not bad:
+            return "ok"
+        return "failed" if len(bad) == len(steps) else "partial"

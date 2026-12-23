@@ -1,0 +1,18 @@
+# runtime, personal data and big downloads: never in the repo
+/python/
+/models/
+/data/
+/dist/
+/build/
+/engine/OpenRGB/
+/engine/PawnIO_setup.exe
+/engine/*.cmd
+/engine/setup_startup.ps1
+/engine/restore_background.ps1
+*.lnk
+*.log
+*.db
+__pycache__/
+*.pyc
+.pytest_cache/
+.claude/

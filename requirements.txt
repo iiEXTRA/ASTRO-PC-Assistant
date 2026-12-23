@@ -1,0 +1,22 @@
+# What ASTRO AI needs to run. The release build installs exactly these versions.
+PySide6-Essentials==6.12.1      # window, tray (Qt / QML)
+PySide6-Addons==6.12.1          # reply playback (QtMultimedia)
+httpx==0.28.1                   # Gemini API, downloads
+faster-whisper==1.2.1           # local speech to text
+sounddevice==0.5.6              # microphone
+numpy==2.5.4
+edge-tts==7.4.2                 # spoken replies
+pywin32==312                    # encrypted key, windows, shortcuts
+psutil==7.2.2
+RapidFuzz==3.14.7               # app-name matching
+pycaw==20260927                 # volume
+comtypes==1.5.0
+screen_brightness_control==0.27.2
+yt-dlp==2026.10.26              # YouTube search when the quick lookup fails
+uiautomation==2.0.29            # Discord buttons
+winrt-runtime==4.2.1
+winrt-Windows.Media.Control==4!10.0.28000.2957
+winrt-Windows.Devices.Radios==4!10.0.28000.2957
+winrt-Windows.Foundation==4!10.0.28000.2957
+winrt-Windows.Foundation.Collections==4!10.0.28000.2957
+winrt-Windows.Storage.Streams==4!10.0.28000.2957

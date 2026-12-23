@@ -1,0 +1,14 @@
+singleton Theme 1.0 Theme.qml
+Orb 1.0 Orb.qml
+Waveform 1.0 Waveform.qml
+Icon 1.0 Icon.qml
+Card 1.0 Card.qml
+NButton 1.0 NButton.qml
+NField 1.0 NField.qml
+NCombo 1.0 NCombo.qml
+StepChip 1.0 StepChip.qml
+SectionTitle 1.0 SectionTitle.qml
+Spinner 1.0 Spinner.qml
+ColorWheel 1.0 ColorWheel.qml
+WheelButton 1.0 WheelButton.qml
+NSwitch 1.0 NSwitch.qml
