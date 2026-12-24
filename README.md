@@ -1,7 +1,7 @@
 <div align="center">
 <img src="astro_ai/ui/assets/logo.svg" width="96" alt="">
 
-# ASTRO AI
+# ASTRO PC Assistant
 
 **تكلّم، والكمبيوتر ينفّذ.**
 A voice assistant for Windows that controls your apps, sound, Discord and PC lighting, in Arabic or English.
@@ -94,3 +94,7 @@ astro_ai/ui/      QML window and overlay
 ```
 
 Third-party software: [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
+
+## الرخصة / License
+
+GPL-2.0-or-later. See [LICENSE](LICENSE).
