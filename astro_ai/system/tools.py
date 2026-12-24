@@ -32,6 +32,9 @@ def _amount(a: dict) -> str:
 
 _ACTIONS_AR = {"minimize": "تصغير", "maximize": "تكبير", "restore": "استعادة", "focus": "إظهار",
                "snap_left": "يسار الشاشة", "snap_right": "يمين الشاشة"}
+_SCREENS_AR = {"main": "للشاشة الرئيسية", "right": "للشاشة اليمين", "left": "للشاشة اليسار",
+               "above": "للشاشة اللي فوق", "below": "للشاشة اللي تحت", "1": "للشاشة الأولى", "2": "للشاشة الثانية",
+               "3": "للشاشة الثالثة", "4": "للشاشة الرابعة"}
 _MEDIA_AR = {"play": "تشغيل", "pause": "إيقاف مؤقت", "play_pause": "تشغيل/إيقاف", "next": "التالي",
              "previous": "السابق", "stop": "إيقاف"}
 _DISCORD_AR = {"mute": "كتم المايك", "unmute": "إلغاء كتم المايك", "deafen": "كتم السماعة",
@@ -60,7 +63,8 @@ AR_LABELS = {
     "discord_share_screen": lambda a: "مشاركة " + ("الشاشة" if (a.get("target") or "screen").lower()
                                                    .startswith("screen") else a.get("target", "")),
     "discord_stop_share": lambda a: "إيقاف المشاركة",
-    "window_action": lambda a: f"{_ACTIONS_AR.get(a.get('action'), '')} {a.get('app', '')}",
+    "window_action": lambda a: f"{_ACTIONS_AR.get(a.get('action'), '')} {a.get('app') or 'البرنامج'}",
+    "move_window": lambda a: f"نقل {a.get('app') or 'البرنامج'} {_SCREENS_AR.get(a.get('screen'), '')}",
     "list_open_windows": lambda a: "النوافذ المفتوحة",
     "close_app": lambda a: f"قفل {a.get('app', '')}",
     "force_close_app": lambda a: f"قفل إجباري {a.get('app', '')}",
@@ -335,11 +339,48 @@ def register_system_tools(registry: ToolRegistry, index: AppIndex | None = None)
     def find(app: str) -> list[winmod.Win]:
         return winmod.match_windows(app, winmod.list_windows(), owns_for(app))
 
-    def window_action(a: dict, ctx: ToolContext) -> ToolResult:
-        wins = find(a["app"])
+    def pick_windows(a: dict) -> list[winmod.Win]:
+        """The named app's windows; without a name, the window in front."""
+        if a.get("app"):
+            return find(a["app"])
+        front = winmod.front_window(winmod.list_windows())
+        return [front] if front else []
+
+    def no_window(a: dict) -> ToolResult:
+        return ToolResult(False, f"no open window found for '{a['app']}'" if a.get("app") else "no window is open",
+                          data={"open_windows": sorted({w.process for w in winmod.list_windows()})})
+
+    def move_window(a: dict, ctx: ToolContext) -> ToolResult:
+        screens = winmod.list_screens()
+        if len(screens) < 2:
+            return ToolResult(False, "only one screen is connected")
+        target = winmod.pick_screen(a["screen"], screens)
+        if target is None:
+            return ToolResult(False, f"there is no such screen ({a['screen']}); {len(screens)} screens are connected")
+        wins = pick_windows(a)
         if not wins:
-            return ToolResult(False, f"no open window found for '{a['app']}'",
-                              data={"open_windows": sorted({w.process for w in winmod.list_windows()})})
+            return no_window(a)
+        w = wins[0]
+        try:
+            ok = winmod.move_to_screen(w.hwnd, target, screens)
+        except Exception as exc:     # an app running as administrator refuses
+            return ToolResult(False, f"Windows refused to move '{w.title}' ({getattr(exc, 'strerror', '') or exc}); "
+                                     "the app may be running as administrator")
+        where = f"screen {screens.index(target) + 1} of {len(screens)}"
+        return ToolResult(ok, f"'{w.title}' " + (f"is on {where}" if ok else f"did not move to {where}"),
+                          verified=ok)
+
+    add("move_window", "Move an app's window to another monitor (screen).",
+        _obj({"app": {**APP, "description": "App name. Leave out for 'this app / this window' (the one in front)."},
+              "screen": {"type": "string", "enum": ["main", "right", "left", "above", "below", "1", "2", "3", "4"],
+                         "description": "main = 1 = the main screen; right/left/above/below = the monitor on "
+                                        "that side of the main one; 2, 3, 4 = the other monitors"}}, ["screen"]),
+        move_window, lambda a: f"Move {a.get('app') or 'window'} to screen {a.get('screen', '')}")
+
+    def window_action(a: dict, ctx: ToolContext) -> ToolResult:
+        wins = pick_windows(a)
+        if not wins:
+            return no_window(a)
         w = wins[0]
         act = a["action"]
         fn = {"minimize": winmod.minimize, "maximize": winmod.maximize, "restore": winmod.restore,
@@ -352,10 +393,12 @@ def register_system_tools(registry: ToolRegistry, index: AppIndex | None = None)
                           verified=ok if ok else None)
 
     add("window_action", "Minimize, maximize, restore, bring to front (focus), or snap to the left/right "
-        "half of the screen the window of an open app.",
-        _obj({"app": APP, "action": {"type": "string", "enum": ["minimize", "maximize", "restore", "focus",
-                                                                  "snap_left", "snap_right"]}}, ["app", "action"]),
-        window_action, lambda a: f"{a.get('action', '')} {a.get('app', '')}")
+        "half of the screen it is already on, the window of an open app. To move it to another monitor use "
+        "move_window.",
+        _obj({"app": {**APP, "description": "App name. Leave out for 'this app / this window' (the one in front)."},
+              "action": {"type": "string", "enum": ["minimize", "maximize", "restore", "focus",
+                                                                  "snap_left", "snap_right"]}}, ["action"]),
+        window_action, lambda a: f"{a.get('action', '')} {a.get('app') or 'window'}")
 
     def list_open_windows(a: dict, ctx: ToolContext) -> ToolResult:
         wins = winmod.list_windows()

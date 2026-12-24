@@ -156,6 +156,141 @@ def work_area(hwnd: int) -> tuple[int, int, int, int]:
     return r.left, r.top, r.right, r.bottom
 
 
+Rect = tuple[int, int, int, int]      # left, top, right, bottom
+
+
+@dataclass
+class Screen:
+    rect: Rect
+    work: Rect          # without the taskbar
+    primary: bool = False
+
+
+def list_screens() -> list[Screen]:
+    import win32api
+
+    out = []
+    for mon, _, _ in win32api.EnumDisplayMonitors():
+        info = win32api.GetMonitorInfo(mon)
+        out.append(Screen(tuple(info["Monitor"]), tuple(info["Work"]), bool(info["Flags"] & 1)))
+    return order_screens(out)
+
+
+def order_screens(screens: list[Screen]) -> list[Screen]:
+    """As people count them: the main screen first, then the one to its right, left, below, above;
+    small panels (sensor displays) last. Windows' own numbers follow the cables, so by them 'the
+    first screen' would rarely be the main one."""
+    if not screens:
+        return []
+    main = next((s for s in screens if s.primary), screens[0])
+    ml, mt, mr, mb = main.rect
+
+    def rank(s: Screen):
+        l, t, r, b = s.rect
+        small = (r - l) * (b - t) < (mr - ml) * (mb - mt) / 2
+        side = 0 if l >= mr else 1 if r <= ml else 2 if t >= mb else 3
+        return s is not main, small, side, abs((l + r) - (ml + mr)) + abs((t + b) - (mt + mb))
+    return sorted(screens, key=rank)
+
+
+def pick_screen(which: str, screens: list[Screen]) -> Screen | None:
+    """'main', '2', 'right', 'left', 'above' or 'below' (sides are seen from the main screen)."""
+    if not screens:
+        return None
+    main = screens[0]
+    if which == "main":
+        return main
+    if which.isdigit():
+        n = int(which)
+        return screens[n - 1] if 1 <= n <= len(screens) else None
+    ml, mt, mr, mb = main.rect
+    gap = {"right": lambda s: s.rect[0] - mr, "left": lambda s: ml - s.rect[2],
+           "above": lambda s: mt - s.rect[3], "below": lambda s: s.rect[1] - mb}
+    if which not in gap:
+        return None
+    # a screen beside AND lower (diagonal) counts for both sides, after one that is straight there
+    def straight(s: Screen) -> bool:
+        if which in ("right", "left"):
+            return s.rect[1] < mb and s.rect[3] > mt
+        return s.rect[0] < mr and s.rect[2] > ml
+    there = [s for s in screens[1:] if gap[which](s) >= 0]
+    if there:
+        return min(there, key=lambda s: (not straight(s), gap[which](s)))
+    # nothing on that side: with the other screens on the opposite side, the main one is meant
+    opposite = {"right": "left", "left": "right", "above": "below", "below": "above"}[which]
+    return main if any(gap[opposite](s) >= 0 for s in screens[1:]) else None
+
+
+def screen_of(hwnd: int, screens: list[Screen]) -> Screen | None:
+    """The screen that shows most of the window."""
+    import win32gui
+
+    l, t, r, b = win32gui.GetWindowRect(hwnd)
+
+    def shown(s: Screen) -> int:
+        return max(0, min(r, s.rect[2]) - max(l, s.rect[0])) * max(0, min(b, s.rect[3]) - max(t, s.rect[1]))
+    best = max(screens, key=shown, default=None)
+    return best if best and shown(best) else None
+
+
+def fit_rect(rect: Rect, old: Rect, new: Rect) -> tuple[int, int, int, int]:
+    """x, y, w, h on the new screen: same size where it fits, same relative place."""
+    l, t, r, b = rect
+    w, h = min(r - l, new[2] - new[0]), min(b - t, new[3] - new[1])
+
+    def place(pos: int, size: int, o0: int, o1: int, n0: int, n1: int, newsize: int) -> int:
+        room = (o1 - o0) - size
+        part = min(1.0, max(0.0, (pos - o0) / room)) if room > 0 else 0.0
+        return n0 + round(part * ((n1 - n0) - newsize))
+    return (place(l, r - l, old[0], old[2], new[0], new[2], w),
+            place(t, b - t, old[1], old[3], new[1], new[3], h), w, h)
+
+
+def move_to_screen(hwnd: int, target: Screen, screens: list[Screen]) -> bool:
+    """Move a window to another screen; maximised and fullscreen windows stay so there."""
+    import win32con
+    import win32gui
+
+    if win32gui.IsIconic(hwnd):
+        win32gui.ShowWindow(hwnd, win32con.SW_RESTORE)
+        time.sleep(0.2)
+    here = screen_of(hwnd, screens)
+    if here is target:
+        return True
+    maximized = win32gui.GetWindowPlacement(hwnd)[1] == win32con.SW_SHOWMAXIMIZED
+    full = here is not None and not maximized and tuple(win32gui.GetWindowRect(hwnd)) == here.rect
+    if maximized:
+        win32gui.ShowWindow(hwnd, win32con.SW_SHOWNOACTIVATE)    # back to its normal size
+        time.sleep(0.1)
+    if full:
+        l, t, r, b = target.rect
+        x, y, w, h = l, t, r - l, b - t
+    else:
+        x, y, w, h = fit_rect(win32gui.GetWindowRect(hwnd), (here or screens[0]).work, target.work)
+    flags = win32con.SWP_NOZORDER | win32con.SWP_NOACTIVATE
+    win32gui.SetWindowPos(hwnd, 0, x, y, w, h, flags)
+    if not maximized:       # a screen with another scale makes the app resize itself: place it again
+        time.sleep(0.1)
+        win32gui.SetWindowPos(hwnd, 0, x, y, w, h, flags)
+    else:
+        win32gui.ShowWindow(hwnd, win32con.SW_MAXIMIZE)
+    deadline = time.time() + 1.5
+    while time.time() < deadline:
+        if screen_of(hwnd, screens) is target:
+            return True
+        time.sleep(0.05)
+    return False
+
+
+def front_window(wins: list[Win]) -> Win | None:
+    """The window the user is looking at ('this app'); ASTRO's own windows do not count."""
+    import win32gui
+
+    fg = win32gui.GetForegroundWindow()
+    return next((w for w in wins if w.hwnd == fg), None) or \
+        next((w for w in wins if not win32gui.IsIconic(w.hwnd)), None)
+
+
 def snap_rect(area: tuple[int, int, int, int], side: str) -> tuple[int, int, int, int]:
     left, top, right, bottom = area
     half = (right - left) // 2

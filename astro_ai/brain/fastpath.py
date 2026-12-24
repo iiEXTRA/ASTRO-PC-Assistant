@@ -28,7 +28,15 @@ _ON = {"شغل", "شغلي", "ولع", "شب"}
 _UP = {"علي", "عل", "ارفع", "زيد", "زود", "ازيد"}
 _DOWN = {"وطي", "وط", "نزل", "خفض", "خفف", "قلل", "قصر"}
 _APPS = {"ديسكورد": "Discord", "دسكورد": "Discord", "ستيم": "Steam", "كروم": "Google Chrome",
-         "سبوتيفاي": "Spotify", "اوبرا": "Opera GX Browser"}
+         "سبوتيفاي": "Spotify", "اوبرا": "Opera GX Browser", "اوبيرا": "Opera GX Browser"}
+
+_MOVE = r"(?:انقل|انقلي|اضع|ضع|ودي|ود|حط|حطي|خل|خلي|حول|حرك|ارسل|move|put|send)"
+_THIS = {"هذا", "هذي", "هذا برنامج", "هذي برنامج", "برنامج", "هذي نافذه", "هذا نافذه", "نافذه", "ه", "this", "it",
+         "this app", "this window", "window"}
+_SCREEN = {"main": "رئيسيه|اساسيه|main|primary", "1": "اولي|وحده|1|first", "2": "ثانيه|2|second", "3": "ثالثه|3|third",
+           "4": "رابعه|4|fourth", "right": "يمين|يمني|اللي يمين|اللي علي يمين|right",
+           "left": "يسار|يسري|اللي يسار|اللي علي يسار|left", "above": "فوق|اللي فوق|علويه|top|upper",
+           "below": "تحت|اللي تحت|سفليه|bottom|lower"}
 
 _WHOLE: list[tuple[str, str, dict]] = [
     (r"(اكتم|سكت) (ال)?صوت|mute( volume| sound)?", "set_volume", {"muted": True}),
@@ -158,15 +166,38 @@ def _theme(text: str, custom: dict) -> ToolCall | None:
     return ToolCall(None, "rgb_apply_theme", {"name": hit}) if hit else None
 
 
+def _move(text: str, index) -> ToolCall | None:
+    """'انقل ديسكورد للشاشة الثانية', 'حط هذا البرنامج في الشاشه اليمين'."""
+    m = re.fullmatch(_MOVE + r" (.+?) (?:(?:الي|علي|في|ل|to|on) )?(?:لل|ال|ل)?شاشه (?:رقم )?(.+)", text) \
+        or re.fullmatch(_MOVE + r" (.+?) (?:to|on) (.+?) (?:screen|monitor)", text)
+    if not m:
+        m = re.fullmatch(r"(?:انقله|انقلها|حطه|حطها|وده|ودها|خله|خلها)() (?:(?:الي|علي|في|ل) )?(?:لل|ال|ل)?شاشه (?:رقم )?(.+)", text)
+        if not m:
+            return None
+    want = " ".join(_bare(w) for w in m.group(2).split())
+    screen = next((k for k, names in _SCREEN.items()
+                   if want in {" ".join(_bare(w) for w in n.split()) for n in names.split("|")}), None)
+    if screen is None:
+        return None
+    who = " ".join(_bare(w) for w in m.group(1).split())
+    if not who or who in _THIS:
+        return ToolCall(None, "move_window", {"screen": screen})
+    app = _installed(m.group(1), index)
+    return ToolCall(None, "move_window", {"app": app, "screen": screen}) if app else None
+
+
+def _installed(name: str, index) -> str | None:
+    """The app's name when it is exactly one that is installed."""
+    if index is None or not index.ready.is_set():
+        return None
+    hits = index.search(_APPS.get(_bare(name), name), limit=1)
+    return hits[0].entry.name if hits and hits[0].score >= 101 else None
+
+
 def _launch(text: str, index) -> ToolCall | None:
     m = re.fullmatch(r"(?:افتح|شغل|open|launch|start) (.+)", text)
-    if not m or index is None or not index.ready.is_set():
-        return None
-    name = _APPS.get(_bare(m.group(1)), m.group(1))
-    hits = index.search(name, limit=1)
-    if hits and hits[0].score >= 101:    # exactly an installed app's name
-        return ToolCall(None, "launch_app", {"name": hits[0].entry.name})
-    return None
+    name = _installed(m.group(1), index) if m else None
+    return ToolCall(None, "launch_app", {"name": name}) if name else None
 
 
 def understand(text: str, index=None, custom_themes: dict | None = None) -> ToolCall | None:
@@ -185,4 +216,4 @@ def understand(text: str, index=None, custom_themes: dict | None = None) -> Tool
     for rx, name, args in _WHOLE_RE:
         if rx.fullmatch(t):
             return ToolCall(None, name, dict(args))
-    return _volume(t) or _theme(t, custom_themes or {}) or _lighting(words) or _launch(t, index)
+    return _volume(t) or _theme(t, custom_themes or {}) or _lighting(words) or _move(t, index) or _launch(t, index)

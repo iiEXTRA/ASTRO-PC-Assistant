@@ -32,6 +32,15 @@ INDEX.set_entries([AppEntry("Discord", "lnk", "x"), AppEntry("Steam", "lnk", "x"
     ("اطلع من الروم", "discord_leave_voice", {}),
     ("افتح الديسكورد", "launch_app", {"name": "Discord"}),
     ("يا أسترو شغل ستيم", "launch_app", {"name": "Steam"}),
+    ("انقل Discord إلى الشاشة الرئيسية.", "move_window", {"app": "Discord", "screen": "main"}),
+    ("انقل ديسكورد للشاشة الأولى", "move_window", {"app": "Discord", "screen": "1"}),
+    ("حط ديسكورد في الشاشة اليمين", "move_window", {"app": "Discord", "screen": "right"}),
+    ("انقل الديسكورد على الشاشة الثانية", "move_window", {"app": "Discord", "screen": "2"}),
+    ("حط هذا البرنامج في الشاشة اليسار", "move_window", {"screen": "left"}),
+    ("انقل هذا للشاشة اللي تحت", "move_window", {"screen": "below"}),
+    ("اضع ديسكورد في الشاشة اليمين.", "move_window", {"app": "Discord", "screen": "right"}),
+    ("انقله للشاشة الثالثة", "move_window", {"screen": "3"}),
+    ("move steam to the second screen", "move_window", {"app": "Steam", "screen": "2"}),
 ])
 def test_simple_commands(text, name, args):
     call = understand(text, INDEX)
@@ -48,6 +57,8 @@ def test_simple_commands(text, name, args):
     "المراوح الداخل أحمر والطرف أبيض",       # inner / outer: the AI knows how
     "طف الإضاءة أحمر",                      # contradictory
     "طف الجهاز", "وطي صوت الديسكورد", "نزل الصوت 20", "ارفع الصوت إلى 140",
+    "انقل فوتوشوب للشاشة الثانية", "حط ديسكورد يمين الشاشة", "حط ديسكورد يمين", "انقل ديسكورد للشاشة الكبيرة",
+    "انقل ديسكورد للشاشة الثانية وافتح ستيم",
     "افتح OBS Studio", "وقف", "ثيم زحل", "", "شغل طلال مداح",
 ])
 def test_doubtful_commands_go_to_the_ai(text):

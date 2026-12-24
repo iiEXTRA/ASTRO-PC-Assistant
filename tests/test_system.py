@@ -64,6 +64,38 @@ def test_snap_rect_halves():
     assert winmod.snap_rect((1920, 0, 3840, 1080), "left") == (1920, 0, 960, 1080)
 
 
+def _s(l, t, w, h, primary=False):
+    return winmod.Screen((l, t, l + w, t + h), (l, t, l + w, t + h - 48), primary)
+
+
+def test_screens_are_counted_from_the_main_one_and_found_by_side():
+    panel, below, right, main = (_s(-1920, 1526, 1920, 480), _s(0, 1080, 1920, 1080), _s(1920, 0, 1080, 1920),
+                                 _s(0, 0, 1920, 1080, True))
+    screens = winmod.order_screens([panel, below, right, main])
+    assert screens == [main, right, below, panel]
+    pick = lambda w: winmod.pick_screen(w, screens)  # noqa: E731
+    assert pick("main") is pick("1") is main
+    assert pick("2") is pick("right") is right
+    assert pick("below") is below and pick("left") is panel
+    assert pick("above") is main             # the others are all lower
+    assert pick("5") is None and pick("nonsense") is None
+
+
+def test_the_main_screen_can_be_the_one_on_a_side():
+    main, left = _s(0, 0, 1920, 1080, True), _s(-1920, 0, 1920, 1080)
+    screens = winmod.order_screens([left, main])
+    assert winmod.pick_screen("right", screens) is main
+    assert winmod.pick_screen("left", screens) is left
+    assert winmod.pick_screen("above", screens) is None
+
+
+def test_fit_rect_keeps_size_and_place_and_never_overflows():
+    a, b = (0, 0, 1920, 1032), (1920, 0, 3000, 1872)
+    assert winmod.fit_rect((0, 0, 800, 600), a, b) == (1920, 0, 800, 600)
+    assert winmod.fit_rect((1120, 432, 1920, 1032), a, b) == (2200, 1272, 800, 600)
+    assert winmod.fit_rect((0, 0, 1920, 1032), a, b) == (1920, 0, 1080, 1032)
+
+
 def _w(pid, proc, title, exe=""):
     return winmod.Win(hwnd=pid, title=title, pid=pid, process=proc, exe=exe)
 
@@ -107,7 +139,7 @@ def registry():
 
 def test_all_tool_schemas_are_declared(registry):
     names = {d["name"] for d in registry.declarations()}
-    assert {"set_volume", "set_app_volume", "set_output_device", "window_action", "close_app",
+    assert {"set_volume", "set_app_volume", "set_output_device", "window_action", "move_window", "close_app",
             "force_close_app", "play_youtube", "media_control", "set_brightness", "set_wireless",
             "power_action"} <= names
 
