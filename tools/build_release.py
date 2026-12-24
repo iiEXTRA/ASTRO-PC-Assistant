@@ -147,7 +147,7 @@ def main() -> None:
         run(find_iscc(), "/Q", f"/DAppVersion={version}", f"/DRepo={a.repo}", ROOT / "installer" / "astro.iss")
         out = DIST / f"ASTRO-AI-Setup-{version}.exe"
         digest = hashlib.sha256(out.read_bytes()).hexdigest()
-        (DIST / "SHA256SUMS.txt").write_text(f"{digest}  {out.name}\n", encoding="ascii")
+        (DIST / "SHA256SUMS.txt").write_text(f"{digest}  {out.name}\n", encoding="ascii", newline="\n")
         print(f"{out} ({out.stat().st_size / 1e6:.0f} MB) sha256 {digest}")
 
 
