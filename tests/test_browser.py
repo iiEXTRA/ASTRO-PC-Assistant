@@ -83,6 +83,7 @@ def test_last_video_plays_exactly_that_one(ask):
     run, opened, o = ask
     r = run("شغل لي اخر مقطع شفته انا في اليوتيوب")
     assert opened == ["https://www.youtube.com/watch?v=BBBBBBBBBBB"] and r.reply == "تم، شغلت «الأخير»."
+    assert r.speech == "تم، شغلت آخر مقطع شفته."  # the title is not sent to the online voice
     assert "الأخير" not in str(o._history)      # what was watched is not told to the AI later
 
 

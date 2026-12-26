@@ -544,10 +544,18 @@ def register_system_tools(registry: ToolRegistry, index: AppIndex | None = None)
         ok, ago = start_video(v.video_id, title, what), _since(v.when)
         if what == "song":
             ago["ar"] = ago["ar"].replace("شفته", "سمعتها")
-        name = f"«{title}»" if title else {"song": "آخر أغنية سمعتها"}.get(what, "آخر مقطع شفته")
+        plain = {"ar": "آخر أغنية سمعتها" if what == "song" else "آخر مقطع شفته",
+                 "en": "the last song you heard" if what == "song" else "the last video you watched"}
+
+        def answer(ar: str, en: str) -> dict[str, str]:
+            return {"ar": (f"تم، شغلت {ar}" if ok else f"فتحت {ar}، بس ما تأكدت إنه اشتغل") + ago["ar"] + ".",
+                    "en": (f"Playing {en}" if ok else f"Opened {en}, but could not confirm it is playing") + ago["en"] + "."}
+
+        # the title is shown, not spoken: the voice is made by an online service
+        aloud = answer(plain["ar"], plain["en"])
         return ToolResult(True, "opened what the user last played", verified=ok or None, said={
-            "ar": (f"تم، شغلت {name}" if ok else f"فتحت {name}، بس ما تأكدت إنه اشتغل") + ago["ar"] + ".",
-            "en": (f"Playing {name}" if ok else f"Opened {name}, but could not confirm it is playing") + ago["en"] + "."})
+            **(answer(f"«{title}»", f"'{title}'") if title else aloud),
+            "speak_ar": aloud["ar"], "speak_en": aloud["en"]})
 
     add("play_last", "Play again exactly what the USER last watched on YouTube (what=video or short) or last heard on "
         "YouTube Music (what=song), found in this PC's browser history. back=1 is the one before it.",

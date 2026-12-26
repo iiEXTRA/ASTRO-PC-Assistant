@@ -113,6 +113,7 @@ class CommandResult:
     status: str                       # 'ok' | 'partial' | 'failed' | 'cancelled' | 'error'
     steps: list[Step] = field(default_factory=list)
     error_code: str | None = None     # e.g. 'missing_api_key', 'network_error'
+    speech: str | None = None         # said aloud instead of the reply (the voice is an online service)
 
 
 class Orchestrator:
@@ -162,7 +163,7 @@ class Orchestrator:
                     tool = self.executor.registry.get(call.name)
                     label = tool.step_label(call.args) if tool else call.name
                     return self._finish(text, quick_reply(text, [(call, result)], [label])
-                                        or sent_unconfirmed(text), self._status(steps), steps, private=bool(result.said))
+                                        or sent_unconfirmed(text), self._status(steps), steps, said=result.said)
                 if steps and steps[-1].status == "denied":   # the user pressed "no"
                     return self._finish(text, "تمام، ما سويتها." if _is_arabic(text) else "OK, I did not do it.",
                                         self._status(steps), steps)
@@ -203,7 +204,7 @@ class Orchestrator:
                 told = len(done) == 1 and bool(done[0][1].said)
                 quick = quick_reply(text, done, labels) if self.quick_replies or told else None
                 if quick:
-                    return self._finish(text, quick, self._status(steps), steps, private=told)
+                    return self._finish(text, quick, self._status(steps), steps, said=done[0][1].said if told else None)
                 reply = session.send_tool_results(outcomes)
         except LLMError as exc:
             if str(exc) == "cancelled":
@@ -217,12 +218,13 @@ class Orchestrator:
         return self._finish(text, answer, status, steps)
 
     def _finish(self, user_text: str, reply: str, status: str, steps: list[Step],
-                error_code: str | None = None, private: bool = False) -> CommandResult:
+                error_code: str | None = None, said: dict | None = None) -> CommandResult:
         if reply:
             with self._lock:       # what the user watched is for the user: the AI only learns how it went
-                self._history.append((user_text, status if private else reply))
+                self._history.append((user_text, status if said else reply))
                 self._history = self._history[-self.history_turns:]
-        return CommandResult(reply, status, steps, error_code)
+        speech = (said or {}).get("speak_ar" if _is_arabic(user_text) else "speak_en")
+        return CommandResult(reply, status, steps, error_code, speech)
 
     @staticmethod
     def _status(steps: list[Step]) -> str:

@@ -484,14 +484,15 @@ class Backend(QObject):
         self._ui(self._refresh_recent)
         self._ui(self._emit_rgb)
         state = "error" if result.status == "error" else "done"
-        self._finish_message(reply, state, speak=should_speak(result, self.storage.get("tts.speak_actions")))
+        self._finish_message(reply, state, speak=should_speak(result, self.storage.get("tts.speak_actions")),
+                             aloud=result.speech)
 
-    def _finish_message(self, text: str, state: str, speak: bool = True) -> None:
+    def _finish_message(self, text: str, state: str, speak: bool = True, aloud: str | None = None) -> None:
         """Show the reply; speak it if enabled; the overlay hides afterwards."""
         if speak and self.storage.get("tts.enabled"):
             self._ui(lambda: self._set(reply=text))
             try:
-                path = self.tts.synthesize(text)
+                path = self.tts.synthesize(aloud or text)
             except Exception:
                 log.exception("TTS failed")
                 self._ui(lambda: self._done(state, text + " " + tr(self._lang, "err.tts_failed")))
