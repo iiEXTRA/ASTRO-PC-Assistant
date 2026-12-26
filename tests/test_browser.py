@@ -12,7 +12,7 @@ from astro_ai.core.executor import Executor
 from astro_ai.core.permissions import PermissionManager
 from astro_ai.core.storage import Storage
 from astro_ai.core.tools import ToolRegistry
-from astro_ai.system import browser, history, web, youtube
+from astro_ai.system import browser, history, mylists, web, youtube
 from astro_ai.system.tools import register_system_tools
 from astro_ai.system.windows import Win
 
@@ -199,6 +199,8 @@ def lists(ask, monkeypatch):
     monkeypatch.setattr(youtube, "search_playlist", lambda q: youtube.Playlist("PLfound", "بودكاست فنجان", "ثمانية"))
     monkeypatch.setattr(youtube, "playlist_videos", lambda lid: [youtube.Video(c * 11, c) for c in "abc"])
     monkeypatch.setattr(youtube, "playlist_title", lambda lid: "")
+    monkeypatch.setattr(mylists, "load", lambda: ([], time.time()))
+    monkeypatch.setattr(mylists, "refresh", lambda: [])
     return run, opened, seen, o
 
 
@@ -209,7 +211,6 @@ def lists(ask, monkeypatch):
     ("كمل اخر قائمة تشغيل", "https://www.youtube.com/watch?v=KKKKKKKKKKK&list=PLmine", "تم، شغلت قائمة «روقان» من آخر مقطع وقفت عنده."),
     ("شغل المشاهدة لاحقا", "https://www.youtube.com/watch?v=WWWWWWWWWWW&list=WL", None),
     ("شغل الميكس", "https://www.youtube.com/watch?v=MMMMMMMMMMM&list=RDabc", "تم، شغلت الميكس من آخر مقطع وقفت عنده."),
-    ("شغل قائمتي الغير موجوده", "https://www.youtube.com/feed/playlists", None),
     ("شغل المقاطع اللي اعجبتني", "https://www.youtube.com/playlist?list=LL", None),
 ])
 def test_playlists(lists, text, url, reply):
@@ -259,3 +260,40 @@ def test_says_when_youtube_wants_a_pause(ask, monkeypatch):
     run, opened, _o = ask
     monkeypatch.setattr(youtube, "_get", lambda *a: (_ for _ in ()).throw(youtube.Busy()))
     assert "مؤقت" in run("شغل اخر مقطع لفالكنز").reply and not opened
+
+
+_CARD = "ytLockupMetadataViewModelTitle"
+_SAVED_LINKS = [("نسمات الفجر", "https://www.youtube.com/watch?v=LLLLLLLLLLL&list=PLnas&pp=x", _CARD),
+                ("عرض قائمة التشغيل بالكامل", "https://www.youtube.com/playlist?list=PLnas", "ytAttributedStringLink"),
+                ("روقان المساء", "https://www.youtube.com/playlist?list=PLroq&playnext=1&index=1", _CARD),
+                ("x", "https://evil.example/watch?v=LLLLLLLLLLL&list=PLbad", _CARD)]
+
+
+def test_saved_playlists_from_the_page():
+    got = mylists.from_links(_SAVED_LINKS)
+    assert [(x.id, x.title) for x in got] == [("PLnas", "نسمات الفجر"), ("PLroq", "روقان المساء")]
+    assert got[0].url == "https://www.youtube.com/watch?v=LLLLLLLLLLL&list=PLnas"
+    for heard in ("نسمات الفجر", "نسمة تلفجر", "نسمات"):
+        assert mylists.find(heard, got, 62).id == "PLnas", heard
+    assert mylists.find("طلال مداح", got, 62) is None
+
+
+@pytest.mark.parametrize("text", ["شغل قائمة التشغيل المحفوظة عندي نسمات الفجر.", "شغل قائمة نسمات الفجر",
+                                  "شغل بلايلست نسمات الفجر المحفوظة عندي", "شغل قائمتي نسمات"])
+def test_saved_playlist_is_read_once_then_known(lists, monkeypatch, text):
+    run, opened, _seen, o = lists
+    kept, reads = [], []
+    monkeypatch.setattr(mylists, "load", lambda: (kept, time.time() if kept else 0.0))
+    monkeypatch.setattr(mylists, "refresh", lambda: reads.append(1) or kept.extend(mylists.from_links(_SAVED_LINKS)) or kept)
+    for _ in range(2):
+        r = run(text)
+        assert opened[-1] == "https://www.youtube.com/watch?v=LLLLLLLLLLL&list=PLnas" and "نسمات الفجر" in r.reply
+        assert "نسمات" not in r.speech
+    assert reads == [1]
+
+
+def test_unknown_saved_playlist_never_plays_another(lists, monkeypatch):
+    run, opened, _seen, _o = lists
+    monkeypatch.setattr(mylists, "load", lambda: (mylists.from_links(_SAVED_LINKS), time.time()))
+    r = run("شغل قائمتي طلال مداح")
+    assert r.status == "failed" and "ما لقيت" in r.reply and not opened

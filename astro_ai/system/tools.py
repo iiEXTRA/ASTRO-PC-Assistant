@@ -15,7 +15,7 @@ import psutil
 from ..apps.index import AppIndex
 from ..apps.launcher import entry_owns_path
 from ..core.tools import Permission, Tool, ToolContext, ToolRegistry, ToolResult
-from . import audio, browser, history, settings, web, youtube
+from . import audio, browser, history, mylists, settings, web, youtube
 from . import windows as winmod
 
 LEVEL = {"type": "integer", "minimum": 0, "maximum": 100, "description": "Absolute level 0-100"}
@@ -600,7 +600,7 @@ def register_system_tools(registry: ToolRegistry, index: AppIndex | None = None)
 
     def play_playlist(a: dict, ctx: ToolContext) -> ToolResult:
         which, name, who = a.get("which", "named"), a.get("name", "").strip(), a.get("channel", "").strip()
-        music, position = a.get("service") == "music", int(a.get("position", 0))
+        music, position, shuffle = a.get("service") == "music", int(a.get("position", 0)), bool(a.get("shuffle"))
         host = "https://music.youtube.com/" if music else "https://www.youtube.com/"
         mine = False                      # found through the user's own history: shown, not told to anyone
 
@@ -624,6 +624,7 @@ def register_system_tools(registry: ToolRegistry, index: AppIndex | None = None)
                                   said=answer(ok, f"ميكس على «{title}»", f"a mix based on '{title}'", "", ""))
             seen = history.lists_played(music)
             at: history.Visit | None = None
+            saved: mylists.Saved | None = None
             if which in ("last", "mix"):
                 at = next((v for v in seen if v.list_id.startswith("RD") == (which == "mix") and v.video_id), None)
                 if at is None:
@@ -633,16 +634,25 @@ def register_system_tools(registry: ToolRegistry, index: AppIndex | None = None)
             elif which in ("watch_later", "liked"):
                 lid = "WL" if which == "watch_later" else "LM" if music else "LL"
                 at = next((v for v in seen if v.list_id == lid and v.video_id), None)
+                saved = None if at else next((x for x in mylists.load()[0] if x.id == lid), None)
                 chosen = youtube.Playlist(lid, "المشاهدة لاحقًا" if lid == "WL" else "المقاطع اللي أعجبتك")
             else:
-                hit = youtube.played_playlist(name, seen, which == "mine") if name and not who else None
-                if hit:
+                # the lists saved in the user's account come first; the page is read again when the name is new
+                if name and not who:
+                    saved = mylists.pick(name, 62, 0) if which == "mine" else mylists.pick(name, 80, 600)
+                hit = youtube.played_playlist(name, seen, which == "mine") if name and not who and not saved else None
+                if saved:
+                    mine, chosen = True, youtube.Playlist(saved.id, saved.title)
+                    at = next((v for v in seen if v.list_id == saved.id and v.video_id), None) if a.get("resume") else None
+                elif hit:
                     mine, (chosen, at) = True, hit
                 elif which == "mine":
-                    web.open_url("https://www.youtube.com/feed/playlists")
-                    return none("ما لقيت هالقائمة في اللي شغلتها قبل، ففتحت لك صفحة قوائمك. افتحها منها مرة، وبعدها أعرفها بالاسم.",
-                                "I could not find that playlist among those you played before, so I opened your playlists "
-                                "page. Open it there once and I will know it by name.")
+                    if not name:
+                        return ToolResult(False, "which of the user's playlists? the name is missing")
+                    if not mylists.load()[0]:
+                        return none("ما قدرت أقرا قوائمك من صفحة يوتيوب. تأكد إنك مسجل دخولك في المتصفح.",
+                                    "I could not read your playlists from YouTube. Check that you are signed in in the browser.")
+                    return none(f"ما لقيت قائمة باسم «{name}» في قوائمك المحفوظة.", f"There is no '{name}' among your saved playlists.")
                 elif who:
                     channel = youtube.find_channel(who)
                     lists = youtube.channel_playlists(channel) if channel else []
@@ -657,11 +667,10 @@ def register_system_tools(registry: ToolRegistry, index: AppIndex | None = None)
             if not chosen.title and chosen.id.startswith("PL"):
                 chosen.title = youtube.playlist_title(chosen.id)
             resume = which in ("last", "mix") or a.get("resume")
-            videos = [] if resume and at or not chosen.id.startswith(("PL", "OL")) else youtube.playlist_videos(chosen.id)
+            videos = [] if resume and at or saved and not (shuffle or position > 1) or not chosen.id.startswith(("PL", "OL")) else youtube.playlist_videos(chosen.id)
         except Exception as exc:
             return youtube_failed(exc)
 
-        shuffle = bool(a.get("shuffle"))
         if (shuffle or position > 1) and not videos:
             return none("هذي القائمة خاصة أو يصنعها يوتيوب، فما أقدر أختار منها. أقدر أشغلها بالترتيب.",
                         "That list is private or made by YouTube, so I cannot pick from it. I can play it in order.")
@@ -672,6 +681,9 @@ def register_system_tools(registry: ToolRegistry, index: AppIndex | None = None)
             picked = random.sample(videos, min(50, len(videos)))
             web.open_url("https://www.youtube.com/watch_videos?video_ids=" + ",".join(v.id for v in picked))
             first = picked[0].title
+        elif saved and not at and not videos:
+            web.open_url(saved.url.replace("https://www.youtube.com/", host))
+            first = ""
         else:
             video = videos[max(position, 1) - 1] if videos else youtube.Video(at.video_id, "") if at and at.video_id else None
             index = f"&index={position}" if position > 1 else ""
@@ -690,13 +702,13 @@ def register_system_tools(registry: ToolRegistry, index: AppIndex | None = None)
             ar, en = ar + " عشوائي", en + ", shuffled"
         elif position > 1:
             ar, en = f"{ar} من المقطع رقم {position}", f"{en} from number {position}"
-        elif not videos:
+        elif not videos and at:
             ar, en, label = ar + " من آخر مقطع وقفت عنده", en + " from where you stopped", {
                 "ar": label["ar"] + " من آخر مقطع وقفت عنده", "en": label["en"] + " from where you stopped"}
         return ToolResult(True, "playlist opened", verified=ok or None, said=answer(ok, ar, en, label["ar"], label["en"]))
 
     add("play_playlist", "Play a whole YouTube playlist, so the next videos follow. which: named (any playlist, by name "
-        "and/or the channel that made it), mine (the user says 'my playlist X' / قائمتي), last (continue the playlist the user "
+        "and/or the channel that made it), mine (saved in the user's own YouTube account: 'my playlist X', قائمتي, المحفوظة عندي; name = only the list's own name), last (continue the playlist the user "
         "last had on), watch_later, liked, mix (YouTube's endless mix; name = a song or artist, without a name the user's last mix). "
         "shuffle for random order, position to start at the Nth video, resume=true to go on where the user stopped.",
         _obj({"which": {"type": "string", "enum": ["named", "mine", "last", "watch_later", "liked", "mix"]},

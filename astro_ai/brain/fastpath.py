@@ -336,7 +336,8 @@ def _last(text: str) -> ToolCall | None:
     return ToolCall(None, "play_latest", {"channel": name, "what": _CLIP.get(thing, "video")})
 
 
-_LIST = r"(?:ال)?(?:قائمه|قايمه|قائمت|قايمت|بلاي ?ليست|playlist)"
+_LIST = r"(?:ال)?(?:قائمه|قايمه|قائمت|قايمت|بلاي ?لي?ست|playlist)"
+_SAVED = r"(?:(?:ال)?(?:محفوظه|موجوده|خاصه)(?: (?:عندي|فيني|في حسابي|بحسابي))?|حقتي|عندي|اللي (?:عندي|حفظتها|حافظها|محفوظه عندي|في حسابي))"
 
 
 def _playlist(text: str) -> ToolCall | None:
@@ -366,24 +367,27 @@ def _playlist(text: str) -> ToolCall | None:
     if re.fullmatch(r"(?:نفس )?اخر " + _LIST + r"(?: (?:ال)?تشغيل)?" + own, rest) or (
             verb in ("كمل", "كملي", "continue") and re.fullmatch(_LIST + r"(?: (?:ال)?تشغيل)?" + own, rest)):
         return ToolCall(None, "play_playlist", {"which": "last", **args})
-    m = re.fullmatch(_LIST + r"(?P<my>ي)?(?P<kind> (?:ال)?تشغيل)?(?P<my2> حقتي| الخاصه)? (?P<name>.+)", rest)
+    m = re.fullmatch(_LIST + r"(?P<my>ي)?(?P<kind> (?:ال)?تشغيل)?(?P<my2> " + _SAVED + r")? (?P<name>.+)", rest)
     if not m or len(m.group("name").split()) > 7:
         return None
     # 'افتح قائمه ابدا' is Windows' own menu
     if verb in ("افتح", "open") and not (m.group("kind") or m.group("my") or re.match("(?:ال)?بلاي|playlist", rest)):
         return None
     name = m.group("name")
+    end = re.fullmatch(r"(.+?) (?:" + _SAVED + r"|من (?:ال)?(?:محفوظات|قوايمي|قوائمي|حسابي|عندي))", name)
+    name = end.group(1) if end else name
+    name = re.sub(r"^(?:(?:اللي )?(?:اسمها|حقت)|باسم) ", "", name)
     if verb.startswith("كمل") or verb == "continue":
         args["resume"] = True
-    if m.group("my") or m.group("my2"):
-        return ToolCall(None, "play_playlist", {"which": "mine", "name": re.sub(r"^(?:اللي )?(?:اسمها|حقت) ", "", name), **args})
+    if m.group("my") or m.group("my2") or end:
+        return ToolCall(None, "play_playlist", {"which": "mine", "name": name, **args})
     by = re.fullmatch(r"(?:(?P<n>.+) )?(?:من|في|حق|حقت) قناه (?P<c>.+)", name)
     if by:
         return ToolCall(None, "play_playlist", {"which": "named", **({"name": by.group("n")} if by.group("n") else {}),
                                                 "channel": by.group("c"), **args})
     if re.search(r"رقم|المقطع|شفت|سمعت|اعجب", name):
         return None
-    return ToolCall(None, "play_playlist", {"which": "named", "name": re.sub(r"^(?:اسمها|حقت) ", "", name), **args})
+    return ToolCall(None, "play_playlist", {"which": "named", "name": name, **args})
 
 
 _SITES = {"يوتيوب": "youtube.com", "youtube": "youtube.com", "يوتيوب ميوزك": "music.youtube.com",

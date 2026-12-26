@@ -163,8 +163,6 @@ def press_player_button(action: str, playing: str) -> bool:
 
 def control(action: str) -> tuple[bool, bool | None, str]:
     """(done, verified, why not)."""
-    import win32gui
-
     default = web.default_browser()
     if action == "open":
         if not default.exe:
@@ -180,6 +178,16 @@ def control(action: str) -> tuple[bool, bool | None, str]:
     win = pick_window(wins, front_window(wins), default.name)
     if win is None:
         return (control("open") if action == "new_tab" else (False, None, "no browser is open"))
+    return _do(win, action)
+
+
+def close_shown_tab(win: Win) -> bool:
+    return bool(_do(win, "close_tab")[0])
+
+
+def _do(win: Win, action: str) -> tuple[bool, bool | None, str]:
+    import win32gui
+
     if win.process.lower() == "opera.exe" and action != "refresh":
         for _ in range(3):
             res = _opera(win.hwnd, action)
