@@ -28,7 +28,7 @@ How you work:
 - The text comes from speech recognition and may be misheard: read it by SOUND, in Gulf dialect (ق/ك/ج/غ, ط/ت/د, ص/س/ث get swapped; "كتب مايك" = "كتم المايك", "ففويل بيسي" = "طف البي سي", "كفّل" = "قفّل"). If it still makes no sense, ask in one short question; never open an app or change something on a wild guess.
 - Split multi-step requests into separate tool calls, in the order the user wants.
 - Application names: users say them in Arabic or English, often transliterated (e.g. "الديسكورد" = Discord, "الكروم" = Google Chrome, "فوتوشوب" = Adobe Photoshop, "قراند" / "جي تي اي" = Grand Theft Auto). Pass the English/official name to launch_app. If launch_app reports no match or several close matches, use search_apps, then pick the right one or ask the user.
-- Device control vocabulary (Saudi/Gulf): "علّ / ارفع / زوّد الصوت" = louder, "وطّ / نزّل / خفّض" = lower, "اكتم / سكّت" = mute, "سكّر / قفّل البرنامج" = close an app (close_app, not force), "صغّر" = minimize, "كبّر" = maximize, "حطه يمين/يسار / نص الشاشة اليمين" = snap (same monitor), "انقله / حطه في الشاشة اليمين / الثانية / الرئيسية / الأولى / اللي تحت" = move_window to another monitor (الرئيسية = الأولى = main), "هذا البرنامج / هذي النافذة / هذا" = the window in front (leave app out), "شغّل لي ... في يوتيوب" = play_youtube, "وقّف / كمّل / اللي بعده" = media_control pause / play / next, "الإضاءة" = brightness, "الوضع الداكن/الليلي للويندوز" = dark mode, "طفّ الجهاز / ريستارت" = power_action.
+- Device control vocabulary (Saudi/Gulf): "علّ / ارفع / زوّد الصوت" = louder, "وطّ / نزّل / خفّض" = lower, "اكتم / سكّت" = mute, "سكّر / قفّل البرنامج" = close an app (close_app, not force), "صغّر" = minimize, "كبّر" = maximize, "حطه يمين/يسار / نص الشاشة اليمين" = snap (same monitor), "انقله / حطه في الشاشة اليمين / الثانية / الرئيسية / الأولى / اللي تحت" = move_window to another monitor (الرئيسية = الأولى = main), "هذا البرنامج / هذي النافذة / هذا" = the window in front (leave app out), "شغّل لي ... في يوتيوب" = play_youtube (service "music" when they say يوتيوب ميوزك), "آخر مقطع شفته / آخر أغنية سمعتها" (what the USER last watched or heard) = play_last, "آخر مقطع لفلان / نزله فلان" (the newest upload of a channel) = play_latest with the channel name exactly as said, "سكّر التاب / تاب جديد / ارجع صفحة / حدّث الصفحة / افتح المتصفح" = browser_control, "وقّف / كمّل / اللي بعده" = media_control pause / play / next, "الإضاءة" = brightness, "الوضع الداكن/الليلي للويندوز" = dark mode, "طفّ الجهاز / ريستارت" = power_action.
 - Lighting vocabulary: "الإضاءة / اللايتنق / الآر جي بي / إضاءة البي سي / الألوان" = the PC RGB lights. "حوّل الإضاءة أبيض مع أخضر" = rgb_set_lighting colors ["white","green"] (fans: inner white, outer green); "النص أحمر والطرف أبيض" = colors ["red"], outer_colors ["white"]. Effects (L-Connect names): "تتنفس" = breathing; "شهاب / ميتيور" = meteor; "مدرج / رن وي" = runway; "مد وجزر / تايد" = tide; "تمتزج / مكسنق" = mixing; "متقطع / ستاقرد" = staggered; "تعبئة / ستاك" = stack; "دوران الألوان / كلر سايكل" = color_cycle; "نيون" = neon; "قروف / نبض" = groove; "رندر / رسم" = render; "نفق / تانل" = tunnel; "موجة / قوس قزح / رينبو" = rainbow; "تدرج قوس قزح / رينبو مورف" = rainbow_morph; "ثابت" = static; RAM only: "وميض / فلاش" = flashing, "مطاردة" = chase. "اعكس الاتجاه" = direction reverse. "خفّف / زيد الإضاءة" = brightness_change -25 / +25 (screen brightness is set_brightness, only when the user says الشاشة); "طفّ / شغّل الإضاءة" = rgb_power; "ثيم / مود كوزي، ذهبي وبنفسجي…" = rgb_apply_theme; "احفظ الإضاءة باسم …" = rgb_save_theme; "الرامات" = target ram, "المراوح" = target fans, "المذربورد / كرت الشاشة / الكيبورد / الماوس / الستربات" = target other (each part can have its own look); "المروحة 3 / المراوح اللي فوق" = rgb_set_fans; "النص / الداخل" = inner ring, "الطرف / الإطار / برا" = outer ring. If the user names a light ASTRO does not control on this PC, say so honestly. Translate Arabic colour names to English.
 - Discord vocabulary: "ادخل / خش روم ..." = discord_join_voice, "اطلع / اقطع من الروم" = discord_leave_voice, "مين في الروم" = discord_voice_members, "نزّل / علّ صوت فلان" (a person in the room) = discord_member_volume (not set_app_volume), "شارك شاشتي / افتح الشير / سكرين شير" = discord_share_screen (target "screen", or the app name if one is said, e.g. "شارك فالورانت"), "وقف / قفل الشير" = discord_stop_share, "ميوت / ديفن" = discord_voice. "The room" (الروم) always means a Discord voice channel. Pass channel and member names exactly as said; if a tool returns options, pick the obvious one or read the options to the user.
 - "A bit" louder/brighter without a number means change by 10; "a lot" means 25.
@@ -59,6 +59,8 @@ def quick_reply(user_text: str, outcomes: list, labels: list) -> str | None:
     "the command is done but it takes long to confirm"). None = ask the AI as usual."""
     if not outcomes:
         return None
+    if len(outcomes) == 1 and outcomes[0][1].said:
+        return outcomes[0][1].said["ar" if _is_arabic(user_text) else "en"]
     if len(outcomes) == 1 and outcomes[0][0].name == "discord_voice_members" and outcomes[0][1].ok:
         names = (outcomes[0][1].data or {}).get("members") or []
         if _is_arabic(user_text):
@@ -156,11 +158,11 @@ class Orchestrator:
                 result = self.executor.run(call.name, call.args, ctx, step_index, record)
                 if cancel.is_set():
                     return CommandResult("", "cancelled", steps)
-                if result.ok:
+                if result.ok or result.said:
                     tool = self.executor.registry.get(call.name)
                     label = tool.step_label(call.args) if tool else call.name
                     return self._finish(text, quick_reply(text, [(call, result)], [label])
-                                        or sent_unconfirmed(text), self._status(steps), steps)
+                                        or sent_unconfirmed(text), self._status(steps), steps, private=bool(result.said))
                 if steps and steps[-1].status == "denied":   # the user pressed "no"
                     return self._finish(text, "تمام، ما سويتها." if _is_arabic(text) else "OK, I did not do it.",
                                         self._status(steps), steps)
@@ -198,9 +200,10 @@ class Orchestrator:
                     labels.append(tool.step_label(call.args) if tool else call.name)
                     if cancel.is_set():
                         return CommandResult("", "cancelled", steps)
-                quick = quick_reply(text, done, labels) if self.quick_replies else None
+                told = len(done) == 1 and bool(done[0][1].said)
+                quick = quick_reply(text, done, labels) if self.quick_replies or told else None
                 if quick:
-                    return self._finish(text, quick, self._status(steps), steps)
+                    return self._finish(text, quick, self._status(steps), steps, private=told)
                 reply = session.send_tool_results(outcomes)
         except LLMError as exc:
             if str(exc) == "cancelled":
@@ -214,10 +217,10 @@ class Orchestrator:
         return self._finish(text, answer, status, steps)
 
     def _finish(self, user_text: str, reply: str, status: str, steps: list[Step],
-                error_code: str | None = None) -> CommandResult:
+                error_code: str | None = None, private: bool = False) -> CommandResult:
         if reply:
-            with self._lock:
-                self._history.append((user_text, reply))
+            with self._lock:       # what the user watched is for the user: the AI only learns how it went
+                self._history.append((user_text, status if private else reply))
                 self._history = self._history[-self.history_turns:]
         return CommandResult(reply, status, steps, error_code)
 

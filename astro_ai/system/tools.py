@@ -6,6 +6,7 @@ claims what actually happened.
 from __future__ import annotations
 
 import os
+import time
 from typing import Any
 
 import psutil
@@ -13,7 +14,7 @@ import psutil
 from ..apps.index import AppIndex
 from ..apps.launcher import entry_owns_path
 from ..core.tools import Permission, Tool, ToolContext, ToolRegistry, ToolResult
-from . import audio, settings, web
+from . import audio, browser, history, settings, web, youtube
 from . import windows as winmod
 
 LEVEL = {"type": "integer", "minimum": 0, "maximum": 100, "description": "Absolute level 0-100"}
@@ -72,6 +73,9 @@ AR_LABELS = {
     "open_website": lambda a: f"فتح {a.get('url', '')}",
     "web_search": lambda a: f"بحث: {a.get('query', '')}",
     "play_youtube": lambda a: f"يوتيوب: {a.get('query', '')}",
+    "play_last": lambda a: {"song": "آخر أغنية سمعتها", "short": "آخر شورت شفته"}.get(a.get("what"), "آخر مقطع شفته"),
+    "play_latest": lambda a: f"آخر {_KIND_AR.get(a.get('what'), 'مقطع')} من {a.get('channel', '')}",
+    "browser_control": lambda a: _BROWSER_AR.get(a.get("action"), "المتصفح"),
     "media_control": lambda a: _MEDIA_AR.get(a.get("action"), ""),
     "now_playing": lambda a: "وش شغال الحين",
     "set_brightness": lambda a: f"الإضاءة {_amount(a)}",
@@ -85,6 +89,21 @@ AR_LABELS = {
                                "shutdown": "إطفاء الجهاز"}.get(a.get("action"), ""),
     "cancel_shutdown": lambda a: "إلغاء الإطفاء",
 }
+
+
+_KIND_AR = {"video": "مقطع", "short": "شورت", "live": "بث"}
+_BROWSER_AR = {"open": "فتح المتصفح", "new_tab": "تاب جديد", "close_tab": "قفل التاب", "back": "الصفحة السابقة",
+               "forward": "الصفحة التالية", "refresh": "تحديث الصفحة"}
+
+
+def _since(when: float) -> dict[str, str]:
+    """' (قبل 3 أيام)' when it was a while ago, so an old video is no surprise."""
+    days = int((time.time() - when) // 86400)
+    if days < 2:
+        return {"ar": "", "en": ""}
+    if days < 60:
+        return {"ar": f"، شفته قبل {days} {'أيام' if days <= 10 else 'يوم'}", "en": f", from {days} days ago"}
+    return {"ar": f"، شفته قبل {days // 30} {'أشهر' if days // 30 <= 10 else 'شهر'}", "en": f", from {days // 30} months ago"}
 
 
 def _obj(props: dict, required: list[str] | None = None) -> dict:
@@ -476,24 +495,105 @@ def register_system_tools(registry: ToolRegistry, index: AppIndex | None = None)
         web_search, lambda a: f"Search: {a.get('query', '')}")
 
     def play_youtube(a: dict, ctx: ToolContext) -> ToolResult:
+        music = a.get("service") == "music"
         try:
-            found = web.youtube_first(a["query"])
+            song = youtube.find_song(a["query"]) if music else None
+            found = (song.title, f"https://music.youtube.com/watch?v={song.id}") if song else web.youtube_first(a["query"])
         except Exception as exc:
             return ToolResult(False, f"YouTube search failed: {str(exc)[:120]}")
         if not found:
             return ToolResult(False, f"no YouTube video found for '{a['query']}'")
         title, url = found
+        before = web.playing_now()
         web.open_url(url)
-        np = web.wait_for_playing(title, timeout_s=9)
+        np = web.wait_for_playing(title, timeout_s=9, before=before)
         if np:
             return ToolResult(True, f"playing '{title}'", verified=True, data={"title": title})
         return ToolResult(True, f"opened '{title}' on YouTube (could not confirm it started playing; "
                                 "the browser may block autoplay)", verified=None, data={"title": title})
 
-    add("play_youtube", "Find a video on YouTube and play the first result directly in the default browser "
-        "(songs, videos, channels' latest...).",
-        _obj({"query": {"type": "string", "maxLength": 200, "description": "What to search on YouTube"}},
+    add("play_youtube", "Find a video on YouTube and play the first result directly in the default browser. "
+        "service 'music' plays the song on YouTube Music. Not for the newest video of a channel (play_latest) "
+        "or what the user last watched (play_last).",
+        _obj({"query": {"type": "string", "maxLength": 200, "description": "What to search on YouTube"},
+              "service": {"type": "string", "enum": ["youtube", "music"]}},
              ["query"]), play_youtube, lambda a: f"YouTube: {a.get('query', '')}")
+
+    def start_video(video_id: str, title: str, what: str) -> bool:
+        base = {"song": "https://music.youtube.com/watch?v=", "short": "https://www.youtube.com/shorts/"}
+        before = web.playing_now()
+        web.open_url(base.get(what, "https://www.youtube.com/watch?v=") + video_id)
+        return bool(title) and web.wait_for_playing(title, timeout_s=8, before=before) is not None
+
+    def title_now(v: history.Visit) -> str:
+        """Creators rename their videos: the player shows today's title, not the one in the history."""
+        return youtube.title_of(v.video_id) or v.title
+
+    def play_last(a: dict, ctx: ToolContext) -> ToolResult:
+        what = a.get("what", "video")
+        seen = history.last_played(what)
+        nth = int(a.get("back", 0))
+        if len(seen) <= nth:
+            where = {"song": ("أغاني من يوتيوب ميوزك", "YouTube Music songs"), "short": ("شورتات", "Shorts")}.get(
+                what, ("مقاطع يوتيوب", "YouTube videos"))
+            return ToolResult(False, "nothing found in this PC's browser history", said={
+                "ar": f"ما لقيت {where[0]} في سجل المتصفح على هذا الجهاز.",
+                "en": f"I found no {where[1]} in this PC's browser history."})
+        v = seen[nth]
+        title = title_now(v)
+        ok, ago = start_video(v.video_id, title, what), _since(v.when)
+        if what == "song":
+            ago["ar"] = ago["ar"].replace("شفته", "سمعتها")
+        name = f"«{title}»" if title else {"song": "آخر أغنية سمعتها"}.get(what, "آخر مقطع شفته")
+        return ToolResult(True, "opened what the user last played", verified=ok or None, said={
+            "ar": (f"تم، شغلت {name}" if ok else f"فتحت {name}، بس ما تأكدت إنه اشتغل") + ago["ar"] + ".",
+            "en": (f"Playing {name}" if ok else f"Opened {name}, but could not confirm it is playing") + ago["en"] + "."})
+
+    add("play_last", "Play again exactly what the USER last watched on YouTube (what=video or short) or last heard on "
+        "YouTube Music (what=song), found in this PC's browser history. back=1 is the one before it.",
+        _obj({"what": {"type": "string", "enum": ["video", "short", "song"]},
+              "back": {"type": "integer", "minimum": 0, "maximum": 20}}, ["what"]), play_last,
+        lambda a: {"song": "Last song heard", "short": "Last Short watched"}.get(a.get("what"), "Last video watched"))
+
+    def play_latest(a: dict, ctx: ToolContext) -> ToolResult:
+        what = a.get("what", "video")
+        try:
+            channel = youtube.find_channel(a["channel"])
+            video = youtube.newest(channel, what) if channel else None
+        except Exception as exc:
+            return ToolResult(False, f"YouTube could not be reached: {type(exc).__name__}")
+        if channel is None:
+            return ToolResult(False, f"no YouTube channel found for '{a['channel']}'")
+        if video is None:
+            return ToolResult(False, f"the channel '{channel.name}' has no {what}")
+        ok = start_video(video.id, video.title, what)
+        kind = _KIND_AR.get(what, "مقطع")
+        return ToolResult(True, f"newest {what} of {channel.name}: '{video.title}'", verified=ok or None, said={
+            "ar": (f"تم، آخر {kind} من {channel.name}: «{video.title}»." if ok else
+                   f"فتحت آخر {kind} من {channel.name}: «{video.title}»، بس ما تأكدت إنه اشتغل."),
+            "en": (f"Playing the newest {what} of {channel.name}: {video.title}." if ok else
+                   f"Opened the newest {what} of {channel.name}: {video.title}, but could not confirm it is playing.")})
+
+    add("play_latest", "Play the NEWEST upload of a YouTube channel (also an artist's channel). channel: the name exactly "
+        "as the user said it, in the same language; YouTube understands Arabic spellings of English names.",
+        _obj({"channel": {"type": "string", "maxLength": 100},
+              "what": {"type": "string", "enum": ["video", "short", "live"]}}, ["channel"]), play_latest,
+        lambda a: f"Newest {a.get('what', 'video')} of the channel")
+
+    def browser_control(a: dict, ctx: ToolContext) -> ToolResult:
+        act = a["action"]
+        done, sure, why = browser.control(act)
+        if not done:
+            ar = {"no browser is open": "ما فيه متصفح مفتوح.", "there is no page to go to": "ما فيه صفحة ترجع لها."
+                  if act == "back" else "ما فيه صفحة بعدها."}.get(why)
+            return ToolResult(False, why, said={"ar": ar, "en": why.capitalize() + "."} if ar else None)
+        said = {"ar": "حدّثت الصفحة.", "en": "Page refreshed."} if act == "refresh" else None
+        return ToolResult(True, f"{act} done", verified=sure, said=said)
+
+    add("browser_control", "The web browser itself: open it, new_tab, close_tab (the current tab), back / forward one "
+        "page, refresh. For a named site use open_website.",
+        _obj({"action": {"type": "string", "enum": list(_BROWSER_AR)}}, ["action"]), browser_control,
+        lambda a: f"Browser: {str(a.get('action', '')).replace('_', ' ')}")
 
     def media_control(a: dict, ctx: ToolContext) -> ToolResult:
         res = web.media_command(a["action"])

@@ -254,6 +254,8 @@ def test_every_step_label_has_arabic(registry):
             args["action"] = "pause"
         if tool.name == "power_action":
             args["action"] = "restart"
+        if tool.name == "browser_control":
+            args["action"] = "new_tab"
         label = tool.step_label(args)
         assert isinstance(label, dict), tool.name
         assert re.search(r"[؀-ۿ]", label["ar"]), (tool.name, label)

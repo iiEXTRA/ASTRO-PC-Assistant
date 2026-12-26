@@ -51,6 +51,13 @@ _STOP = "(وقف|وقفي|قفل|اقفل|سكر|طف|طفي|اطفي|انهي|�
 _UNDO = "(شيل|شيلي|فك|فكي|الغ|الغي|الغاء|طف|طفي|وقف)"
 _DO = "((سو|سوي|سولي|حط|حطني|حطي|شغل|افتح|خلني|عطني) )?"
 _WHOLE: list[tuple[str, str, dict]] = [
+    (r"(افتح|شغل) (ال)?متصفح|open (the )?browser", "browser_control", {"action": "open"}),
+    (r"(افتح|سو|سوي|حط) (ال)?(تاب|تبويب|تبويبه|صفحه) جديد[ه]?|new tab", "browser_control", {"action": "new_tab"}),
+    (r"(سكر|قفل|اقفل|اغلق|طف|طفي) (هذا |هذي |ه)?(ال)?(تاب|تبويب|تبويبه|صفحه)|close( this)? tab",
+     "browser_control", {"action": "close_tab"}),
+    (r"ارجع( ل| علي)? ?(لل|ال)?صفحه( (اللي قبل|اللي قبلها|السابقه))?|رجع (ال)?صفحه|go back", "browser_control", {"action": "back"}),
+    (r"(حدث|حدثلي|ريفرش|سو ريفرش|سو ريفرش ل) ?(ال|لل|ل)?(صفحه|تاب|موقع)|سو ريفرش|refresh( page)?", "browser_control",
+     {"action": "refresh"}),
     (r"(اكتم|سكت) (ال)?صوت|mute( volume| sound)?", "set_volume", {"muted": True}),
     (r"(فك|الغ|الغي|شيل) (ال)?كتم( الصوت)?|رجع الصوت|unmute( volume| sound)?", "set_volume", {"muted": False}),
     (r"(وقف|وقفي) (ال)?(اغنيه|فيديو|مقطع|موسيقى)|pause( music| video)?", "media_control", {"action": "pause"}),
@@ -281,9 +288,91 @@ def _window(text: str, index) -> ToolCall | None:
     return ToolCall(None, "window_action", {"app": app, "action": act}) if app else None
 
 
+_PLAY = r"(?:شغل|شغلي|شغله|افتح|افتحلي|حط|رجع|رجعلي|كمل|كملي|اعرض|play|open)"
+_ON_YT = r"(?: (?:في|علي|من|ب|on|in) ?(?:ال)?(?:يوتيوب|youtube))"
+_MUSIC = r"(?: (?:(?:في|علي|من|ب|on|in) ?)?(?:ال)?(?:(?:يوتيوب|youtube) ?)?(?:ميوزك|ميوزيك|ميوسك|music))"
+_CLIP = {"مقطع": "video", "فيديو": "video", "فديو": "video", "حلقه": "video", "بودكاست": "video", "كليب": "video",
+         "شي": "video", "يوتيوب": "video", "video": "video", "شورت": "short", "شورتس": "short", "short": "short",
+         "بث": "live", "لايف": "live", "ستريم": "live"}
+_SONGS = {"اغنيه", "اغنيتي", "صوتيه", "قصيده", "لطميه", "شيله", "نشيده", "موسيقي", "song"}
+_SEEN = (r"(?:(?:اللي )?(?:كنت )?(?:انا )?(?:شفته|شفتها|شفت|اشوفه|اشوفها|طالعته|تابعته|اتابعه|فتحته|شغلته|شغلتها|"
+         r"سمعته|سمعتها|سمعت|اسمعه|اسمعها)|i (?:watched|heard|played|listened to))")
+_UPLOADED = r"(?:نزله|نزلها|نزلته|نزلتها|منزله|منزلها|رفعه|رفعها|رفعته|نشره|نشرته|حق|حقت|من قناه|في قناه|علي قناه)"
+# "the last clip of <this>" is not a channel
+_NOT_A_CHANNEL = re.compile(r"مبارا|ملخص|اهداف|مسلسل|فيلم|برنامج|لعبه| و(?:افتح|شغل|سكر|قفل|ارفع|وطي|خل|حط|بعد)|شفت|سمعت")
+
+
+def _last(text: str) -> ToolCall | None:
+    """'اخر مقطع شفته' (the user's own history) and 'اخر مقطع لفلان' (a channel's newest upload)."""
+    text = re.sub(r"^(" + _PLAY + r") (?:ال)?يوتيوب (?:علي|في) ", r"\1 ", text)
+    m = re.fullmatch(_PLAY + r" (?:نفس )?(?:ال)?(?:اخر|احدث|اجدد|last|latest|newest) (\S+) (.+)", text)
+    if not m:
+        return None
+    thing, rest = m.group(1), m.group(2)
+    if thing not in _CLIP and thing not in _SONGS:
+        return None
+    own = re.fullmatch(_SEEN + r"(?: انا)?(?P<m>" + _MUSIC + r")?(?P<y>" + _ON_YT + r")?(?: انا)?", rest)
+    if own:
+        kind = "song" if own.group("m") or (thing in _SONGS and not own.group("y")) else _CLIP.get(thing, "video")
+        return None if kind == "live" else ToolCall(None, "play_last", {"what": kind})
+    on_yt = bool(re.search(_ON_YT + "$", rest))
+    rest = re.sub(_ON_YT + "$", "", rest)
+    rest = re.sub(r" (?:في|علي|ب|من) ?(?:قناته|قناتها|قناتهم|حسابه)$", "", rest)
+    rest = re.sub(_ON_YT + "$", "", rest)
+    by = re.fullmatch(_UPLOADED + r" (?:ل(?=\S))?(.+)", rest) or re.fullmatch(r"(?:by|from|of) (.+)", rest)
+    if by:
+        name = by.group(1)
+    elif rest.startswith("لل") and len(rest) > 4:
+        name = "ال" + rest[2:]
+    elif rest.startswith("ل") and len(rest) > 3:
+        name = rest[1:]
+    elif on_yt and len(rest.split()) <= 3:       # "اخر مقطع فالكونز في اليوتيوب"
+        name = rest
+    else:
+        return None
+    name = re.sub(r"^(?:ال)?(?:قناه|يوتيوبر) ", "", name)
+    if len(name.split()) > 5 or _NOT_A_CHANNEL.search(" " + name):
+        return None
+    return ToolCall(None, "play_latest", {"channel": name, "what": _CLIP.get(thing, "video")})
+
+
+_SITES = {"يوتيوب": "youtube.com", "youtube": "youtube.com", "يوتيوب ميوزك": "music.youtube.com",
+          "يوتيوب ميوزيك": "music.youtube.com", "youtube music": "music.youtube.com", "قوقل": "google.com",
+          "جوجل": "google.com", "google": "google.com", "جيميل": "mail.google.com", "ايميل": "mail.google.com",
+          "gmail": "mail.google.com", "تويتر": "x.com", "twitter": "x.com", "اكس": "x.com", "تيك توك": "tiktok.com",
+          "تيكتوك": "tiktok.com", "tiktok": "tiktok.com", "انستقرام": "instagram.com", "انستا": "instagram.com",
+          "instagram": "instagram.com", "تويتش": "twitch.tv", "twitch": "twitch.tv", "كيك": "kick.com", "kick": "kick.com",
+          "نتفلكس": "netflix.com", "netflix": "netflix.com", "شاهد": "shahid.mbc.net", "واتساب ويب": "web.whatsapp.com",
+          "شات جي بي تي": "chatgpt.com", "chatgpt": "chatgpt.com", "ريديت": "reddit.com", "reddit": "reddit.com",
+          "خرايط قوقل": "maps.google.com", "قوقل ماب": "maps.google.com", "امازون": "amazon.sa", "نون": "noon.com"}
+
+
+def _site(text: str) -> ToolCall | None:
+    """A well-known site (an installed app of that name came first)."""
+    m = re.fullmatch(r"(?:افتح|شغل|ادخل|open|go to) (?:(?:ل|علي|موقع) ?)?(.+)", text)
+    if not m:
+        return None
+    url = _SITES.get(m.group(1)) or _SITES.get(_bare(m.group(1)))
+    return ToolCall(None, "open_website", {"url": url}) if url else None
+
+
+def _search(text: str) -> ToolCall | None:
+    """Only when the place is named: 'ابحث في قوقل عن X', 'دور X في اليوتيوب'."""
+    where = r"(?:ال)?(?P<e>قوقل|جوجل|google|يوتيوب|youtube)"
+    m = re.fullmatch(r"(?:ابحث|ابحثلي|دور|دورلي|search) (?:في|علي|ب|on) ?" + where + r" (?:عن|علي|for) (?P<q>.+)", text) \
+        or re.fullmatch(r"(?:ابحث|ابحثلي|دور|دورلي|search) (?:(?:عن|علي|for) )?(?P<q>.+) (?:في|علي|ب|on) ?" + where, text)
+    if not m:
+        return None
+    return ToolCall(None, "web_search", {"query": m.group("q"),
+                                         "engine": "youtube" if m.group("e") in ("يوتيوب", "youtube") else "google"})
+
+
 def _youtube(text: str) -> ToolCall | None:
+    m = re.fullmatch(_PLAY + r" (.+?)" + _MUSIC, text)
+    if m and "يوتيوب" in text + ("يوتيوب" if "youtube" in text else "") and not re.match(r"(?:ال)?(?:اخر|احدث|يوتيوب)", m.group(1)):
+        return ToolCall(None, "play_youtube", {"query": m.group(1), "service": "music"})
     m = re.fullmatch(r"(?:شغل|شغلي|حط|افتح|play) (.+?) (?:في|علي|من|ب|on) ?(?:ال)?(?:يوتيوب|youtube)", text)
-    if not m or "قناه" in m.group(1) or "قناته" in m.group(1) or m.group(1) in {"اغنيه", "مقطع", "فيديو", "شي", "اي شي", "الصوت"}:
+    if not m or re.match(r"(?:ال)?(?:اخر|احدث|اجدد)\b", m.group(1)) or "قناه" in m.group(1) or "قناته" in m.group(1) or m.group(1) in {"اغنيه", "مقطع", "فيديو", "شي", "اي شي", "الصوت"}:
         return None
     return ToolCall(None, "play_youtube", {"query": m.group(1)})
 
@@ -350,8 +439,8 @@ def understand(text: str, index=None, custom_themes: dict | None = None) -> Tool
             if rx.fullmatch(sentence) and (sentence == t or name.startswith("discord")):
                 return ToolCall(None, name, dict(args))
     call = (_volume(t, index) or _theme(t, custom_themes or {}) or _lighting(words) or _move(t, index)
-            or _discord_with_name(t, text, index) or _youtube(t) or _window(t, index) or _close(t, index)
-            or _launch(t, index))
+            or _discord_with_name(t, text, index) or _last(t) or _youtube(t) or _search(t) or _window(t, index) or _close(t, index)
+            or _launch(t, index) or _site(t))
     if call:
         return call
     guess = _sounds_like(short)

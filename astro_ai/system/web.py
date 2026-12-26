@@ -186,15 +186,29 @@ def media_command(action: str) -> tuple[NowPlaying, NowPlaying] | None:
     return asyncio.run(run())
 
 
-def wait_for_playing(title_hint: str, timeout_s: float = 10.0) -> NowPlaying | None:
-    """Poll the media sessions until something whose title resembles title_hint plays."""
+def playing_now() -> set[tuple[str, str]]:
+    try:
+        return {(np.app, np.title) for np in now_playing() if np.status == "playing"}
+    except Exception:
+        return set()
+
+
+def wait_for_playing(title_hint: str, timeout_s: float = 10.0, before: set | None = None) -> NowPlaying | None:
+    """Poll the media sessions until something whose title resembles title_hint plays. With `before`
+    (playing_now() from before the page was opened) anything new in the default browser counts too:
+    an advert first, or the title in another language."""
+    stem = default_browser().name.removesuffix(".exe") if before is not None else ""
     from rapidfuzz import fuzz
 
     deadline = time.time() + timeout_s
     while time.time() < deadline:
         try:
             for np in now_playing():
-                if np.status == "playing" and fuzz.partial_ratio(title_hint.lower(), np.title.lower()) >= 70:
+                if np.status != "playing":
+                    continue
+                if np.title and fuzz.partial_ratio(title_hint.lower(), np.title.lower()) >= 70:
+                    return np
+                if stem and np.title and stem in np.app.lower() and (np.app, np.title) not in before:
                     return np
         except Exception:
             pass

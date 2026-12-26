@@ -24,6 +24,7 @@ class ToolResult:
     message: str                      # short, factual, English (the LLM phrases the reply)
     verified: bool | None = None      # True = checked it happened; None = could not check
     data: dict[str, Any] = field(default_factory=dict)
+    said: dict[str, str] | None = None   # {"ar", "en"}: the exact answer for the user, never sent to the AI
 
     def as_payload(self) -> dict[str, Any]:
         return {"ok": self.ok, "verified": self.verified, "message": self.message, **self.data}
