@@ -198,8 +198,13 @@ class Backend(QObject):
         from ..system import autostart
         state = {"managed": autostart.has_task(), "on": autostart.is_on()}
         self._ui(lambda: (setattr(self, "_autostart", state), self._emit_settings()))
-        if self.storage.get("update.check") and not self._quit.wait(20):
-            self._check_update(quiet=True)
+        wait_s = 20
+        while not self._quit.wait(wait_s):
+            wait_s = 6 * 3600             # ASTRO stays open for days
+            if self.storage.get("update.check") and self._update_state in ("", "none", "error"):
+                self._check_update(quiet=True)
+            if self._update_state == "dev":
+                return
 
     def _warm_ai(self) -> None:
         """Connection open and model list known before the first command needs them."""

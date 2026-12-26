@@ -11,7 +11,7 @@ import os
 from pathlib import Path
 
 APP_NAME = "ASTRO AI"
-APP_VERSION = "1.0.1"
+APP_VERSION = "1.0.2"
 
 PACKAGE_DIR = Path(__file__).resolve().parent
 # The program's own folder (where it was installed). When it holds a "data" folder the install is
@@ -96,5 +96,5 @@ DEFAULTS: dict[str, object] = {
     "rgb.fan_type": "",               # dual | inner | outer | none; "" = ask (first run or after the update)
     "rgb.fan_devices": {},            # device -> True/False: the user said it is / is not the case fans
     # --- Updates ---
-    "update.check": True,             # look for a new version on GitHub once a day
+    "update.check": True,             # look for a new version on GitHub: at the start, then every 6 hours
 }
