@@ -11,7 +11,7 @@ import os
 from pathlib import Path
 
 APP_NAME = "ASTRO AI"
-APP_VERSION = "1.0.2"
+APP_VERSION = "1.0.3"
 
 PACKAGE_DIR = Path(__file__).resolve().parent
 # The program's own folder (where it was installed). When it holds a "data" folder the install is
