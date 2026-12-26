@@ -121,8 +121,7 @@ def fallback_order(ranked: list[str], preferred: str) -> list[str]:
     pv = version(preferred)
     head = [preferred] if preferred in ranked else []
     if preferred.endswith("-lite"):
-        # A fast "lite" default (2026-12-05: 3.1-flash-lite answers in ~1 s, 3.5-flash-lite in
-        # 1-5 s): fall back to other lite models first, the slower full Flash models last.
+        # A fast "lite" default: fall back to other lite models first, the slower full Flash models last.
         lites = [m for m in ranked if m.endswith("-lite") and m != preferred]
         fulls = [m for m in ranked if not m.endswith("-lite")]
         return (head + [m for m in lites if version(m) <= pv] + [m for m in lites if version(m) > pv]
@@ -173,7 +172,8 @@ class LLMProvider(ABC):
 
 # ---------------------------------------------------------------- Gemini ----
 API = "https://generativelanguage.googleapis.com/v1beta"
-HEDGE_AFTER_S = 2.5     # no answer yet: ask the next model too and take whichever is first
+HEDGE_AFTER_S = 1.2     # no answer yet: ask the next model too and take whichever is first
+SLOW_S = 2.5            # a model that lost after this long is skipped for a minute
 _http_client = None
 _http_lock = threading.Lock()
 _last_used = 0.0
@@ -322,7 +322,7 @@ class GeminiProvider(LLMProvider):
             running.pop(model, None)
             if exc is None:
                 for slow, since in running.items():   # it lost by seconds: skip it for a minute
-                    if time.monotonic() - since >= HEDGE_AFTER_S:
+                    if time.monotonic() - since >= SLOW_S:
                         _mark_unavailable(slow, "model_busy", "")
                 if model != self._model:
                     log.warning("Gemini answered with fallback model %s", model)

@@ -16,13 +16,14 @@ Window {
     onClosing: (close) => { close.accepted = false; win.hide() }   // X hides to tray
 
     property int page: 0
+    readonly property bool compact: width < 1180     // small window: icons only on the side
     readonly property var t: backend.t
 
     readonly property var icons: ({
         home: "M3 11 L12 4 L21 11 V20 A1 1 0 0 1 20 21 H15 V15 H9 V21 H4 A1 1 0 0 1 3 20 Z",
         chat: "M21 12 A8 8 0 0 1 9.4 19.1 L4 20 L5 15.4 A8 8 0 1 1 21 12 Z",
-        devices: "M5 4 H19 A2 2 0 0 1 21 6 V14 A2 2 0 0 1 19 16 H5 A2 2 0 0 1 3 14 V6 A2 2 0 0 1 5 4 Z M8 20 H16 M12 16 V20",
-        profiles: "M4 6 H20 M4 12 H20 M4 18 H14",
+        devices: "M4 4 H10 V10 H4 Z M14 4 H20 V10 H14 Z M4 14 H10 V20 H4 Z M14 14 H20 V20 H14 Z",
+        profiles: "M9 18 H15 M10 21 H14 M12 3 A6 6 0 0 1 15.6 13.8 C15 14.4 14.8 15 14.8 15.6 H9.2 C9.2 15 9 14.4 8.4 13.8 A6 6 0 0 1 12 3 Z",
         settings: "M12 9 A3 3 0 1 0 12 15 A3 3 0 1 0 12 9 Z M12 2 V5 M12 19 V22 M2 12 H5 M19 12 H22 M4.9 4.9 L7 7 M17 17 L19.1 19.1 M4.9 19.1 L7 17 M17 7 L19.1 4.9",
         mic: "M12 3 A3 3 0 0 1 15 6 V11 A3 3 0 0 1 9 11 V6 A3 3 0 0 1 12 3 Z M5 11 A7 7 0 0 0 19 11 M12 18 V21"
     })
@@ -41,46 +42,50 @@ Window {
             // ---------------------------------------------------- sidebar --
             Rectangle {
                 Layout.fillHeight: true
-                Layout.preferredWidth: 80
+                Layout.preferredWidth: win.compact ? 76 : 212
                 color: Theme.sidebar
-                Rectangle { width: 1; height: parent.height; color: Theme.border; anchors.right: parent.right }
 
                 ColumnLayout {
                     anchors.fill: parent
-                    anchors.topMargin: 22; anchors.bottomMargin: 22
-                    spacing: 10
+                    anchors.margins: 14
+                    anchors.topMargin: 22
+                    spacing: 4
 
-                    Image {
+                    Row {
+                        LayoutMirroring.enabled: false   // the Latin wordmark never mirrors
+                        LayoutMirroring.childrenInherit: true
                         Layout.alignment: Qt.AlignHCenter
-                        Layout.bottomMargin: 18
-                        source: assetsUrl + "logo.svg"
-                        sourceSize.width: 40; sourceSize.height: 40
+                        Layout.bottomMargin: 26
+                        spacing: 10
+                        Image { source: assetsUrl + "logo.svg"; sourceSize.width: 32; sourceSize.height: 32 }
+                        Text { visible: !win.compact; text: "ASTRO AI"; color: Theme.text; anchors.verticalCenter: parent.verticalCenter
+                               font.family: Theme.latinHead; font.pixelSize: 21; font.weight: Font.Bold; font.letterSpacing: 2 }
                     }
                     Repeater {
-                        model: [
-                            { icon: "home", label: "nav.home" },
-                            { icon: "chat", label: "nav.conversation" },
-                            { icon: "devices", label: "nav.devices" },
-                            { icon: "profiles", label: "nav.profiles" }
-                        ]
+                        model: ["home", "conversation", "devices", "profiles", "settings"]
                         delegate: NavButton {
-                            required property var modelData
+                            required property string modelData
                             required property int index
-                            Layout.alignment: Qt.AlignHCenter
-                            iconPath: win.icons[modelData.icon]
-                            tip: win.t[modelData.label]
+                            Layout.fillWidth: true
+                            iconPath: win.icons[{ conversation: "chat" }[modelData] || modelData]
+                            label: win.t["nav." + modelData]
                             selected: win.page === index
                             onClicked: win.page = index
                         }
                     }
                     Item { Layout.fillHeight: true }
-                    NavButton {
-                        Layout.alignment: Qt.AlignHCenter
-                        iconPath: win.icons.settings
-                        tip: win.t["nav.settings"]
-                        selected: win.page === 4
+                    NButton {
+                        Layout.fillWidth: true
+                        Layout.bottomMargin: 10
+                        visible: backend.updateState === "available" && !win.compact
+                        primary: true
+                        text: win.t["upd.available"] + " " + backend.updateVersion
                         onClicked: win.page = 4
                     }
+                    Status { dotColor: Theme.stateColor(backend.state === "idle" ? "done" : backend.state); pulsing: backend.busy
+                             label: win.t["state." + backend.state] || "" }
+                    Status { label: backend.sttChip }
+                    Status { label: backend.aiChip; dotColor: backend.settings.hasApiKey ? Theme.green : Theme.amber }
                 }
             }
 
@@ -90,16 +95,22 @@ Window {
                 Layout.fillHeight: true
                 spacing: 0
 
-                // custom title bar (drag to move, double-click to maximize)
+                // page name and window buttons (drag to move, double-click to maximize)
                 Item {
                     Layout.fillWidth: true
-                    Layout.preferredHeight: 40
+                    Layout.preferredHeight: 64
                     DragHandler {
                         target: null
                         onActiveChanged: if (active) win.startSystemMove()
                     }
                     TapHandler {
                         onDoubleTapped: win.visibility === Window.Maximized ? win.showNormal() : win.showMaximized()
+                    }
+                    Text {
+                        anchors.left: parent.left; anchors.leftMargin: 32
+                        anchors.bottom: parent.bottom; anchors.bottomMargin: 6
+                        text: win.t["nav." + ["home", "conversation", "devices", "profiles", "settings"][win.page]]
+                        color: Theme.text; font.family: Theme.headFont; font.pixelSize: 24; font.weight: Font.Bold
                     }
                     Row {
                         anchors.right: parent.right
@@ -113,53 +124,13 @@ Window {
                     }
                 }
 
-                // header: name, state, status chips
-                RowLayout {
-                    Layout.fillWidth: true
-                    Layout.leftMargin: 32; Layout.rightMargin: 32
-                    spacing: 14
-
-                    Row {
-                        LayoutMirroring.enabled: false   // the Latin wordmark never mirrors
-                        LayoutMirroring.childrenInherit: true
-                        spacing: 6
-                        Repeater {
-                            model: ["ASTRO", "AI"]
-                            Text {
-                                required property var modelData
-                                text: modelData
-                                color: modelData === "AI" ? Theme.purple : Theme.text
-                                font.family: Theme.latinHead
-                                font.pixelSize: 26; font.weight: Font.Bold; font.letterSpacing: 4
-                            }
-                        }
-                    }
-                    Item { Layout.preferredWidth: 30 }
-                    Pill {
-                        dotColor: Theme.stateColor(backend.state)
-                        pulsing: backend.busy
-                        label: win.t["state." + backend.state] || ""
-                        accent: true
-                    }
-                    Item { Layout.fillWidth: true }
-                    Pill {
-                        visible: backend.updateState === "available"
-                        accent: true
-                        label: win.t["upd.available"] + " " + backend.updateVersion
-                        TapHandler { onTapped: win.page = 4 }
-                        HoverHandler { cursorShape: Qt.PointingHandCursor }
-                    }
-                    Pill { label: backend.sttChip }
-                    Pill { label: backend.aiChip; dotColor: backend.settings.hasApiKey ? Theme.green : Theme.amber }
-                }
-
                 StackLayout {
                     Layout.fillWidth: true
                     Layout.fillHeight: true
                     Layout.margins: 32
-                    Layout.topMargin: 22
+                    Layout.topMargin: 18
                     currentIndex: win.page
-                    HomePage {}
+                    HomePage { onShowConversation: win.page = 1 }
                     ConversationPage {}
                     DevicesPage {}
                     ProfilesPage {}
@@ -178,7 +149,7 @@ Window {
             width: toastText.implicitWidth + 36
             height: 42
             radius: 21
-            color: "#1A1A2A"
+            color: Theme.surface2
             border.color: Theme.purple
             opacity: 0
             visible: opacity > 0
@@ -199,6 +170,10 @@ Window {
         }
     }
 
+    // asked once: on a new install, or the first time the window opens after the update
+    FanTypeDialog { id: fanAsk }
+    onVisibleChanged: if (visible && !backend.rgb.fanType) fanAsk.open()
+
     // ------------------------------------------- frameless resize handles --
     component Edge: MouseArea {
         property int edges
@@ -212,28 +187,28 @@ Window {
     Edge { edges: Qt.RightEdge | Qt.BottomEdge; width: 12; height: 12; anchors { right: parent.right; bottom: parent.bottom } cursorShape: Qt.SizeFDiagCursor }
 
     // ------------------------------------------------ small local parts ---
-    component NavButton: Rectangle {
+    component NavButton: AbstractButton {
         id: nb
         property string iconPath
-        property string tip
+        property string label
         property bool selected: false
-        signal clicked()
-        width: 48; height: 48; radius: 14
-        color: selected ? "#1A1A2A" : (ma.containsMouse ? "#151522" : "transparent")
-        Rectangle {
-            visible: nb.selected
-            width: 3; height: 22; radius: 2
-            color: Theme.purple
-            anchors.verticalCenter: parent.verticalCenter
-            anchors.right: parent.left; anchors.rightMargin: 13
+        implicitHeight: 46
+        hoverEnabled: true
+        HoverHandler { cursorShape: Qt.PointingHandCursor }
+        background: Rectangle {
+            radius: 13
+            color: nb.selected ? "#34215C" : nb.hovered ? Theme.surface2 : "transparent"
+            border.width: nb.visualFocus ? 2 : 0; border.color: Theme.text
         }
-        Icon { anchors.centerIn: parent; path: nb.iconPath; color: nb.selected || ma.containsMouse ? Theme.text : Theme.dim }
-        MouseArea { id: ma; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor; onClicked: nb.clicked() }
-        ToolTip.visible: ma.containsMouse
-        ToolTip.text: tip
-        ToolTip.delay: 500
-        Accessible.role: Accessible.Button
-        Accessible.name: tip
+        contentItem: RowLayout {
+            spacing: 12
+            Icon { Layout.leftMargin: win.compact ? 14 : 8; path: nb.iconPath; size: 20; color: nb.selected ? Theme.purpleSoft : Theme.muted }
+            Text { visible: !win.compact; Layout.fillWidth: true; text: nb.label; color: nb.selected ? Theme.text : Theme.muted
+                   horizontalAlignment: Text.AlignLeft
+                   font.family: Theme.bodyFont; font.pixelSize: 15; font.weight: nb.selected ? Font.DemiBold : Font.Medium }
+        }
+        Accessible.name: label
+        ToolTip.visible: win.compact && hovered; ToolTip.text: label; ToolTip.delay: 300
     }
     component WinButton: Rectangle {
         id: wb
@@ -241,45 +216,31 @@ Window {
         property bool danger: false
         signal clicked()
         width: 46; height: 40
-        color: wma.containsMouse ? (danger ? "#C42B1C" : "#1A1A2A") : "transparent"
+        color: wma.containsMouse ? (danger ? "#C42B1C" : Theme.surface2) : "transparent"
         Icon { anchors.centerIn: parent; path: wb.iconPath; size: 16; stroke: 1.4; color: Theme.text }
         MouseArea { id: wma; anchors.fill: parent; hoverEnabled: true; onClicked: wb.clicked() }
     }
-    component Pill: Rectangle {
-        id: pill
+    component Status: RowLayout {
+        id: st
         property string label
-        property color dotColor: "transparent"
+        property color dotColor: Theme.border2
         property bool pulsing: false
-        property bool accent: false
-        height: 32
-        width: prow.implicitWidth + 28
-        radius: 16
-        color: accent ? "#1A1228" : "transparent"
-        border.color: accent ? "#3B2A5C" : Theme.border2
-        Row {
-            id: prow
-            anchors.centerIn: parent
-            spacing: 8
-            Rectangle {
-                visible: pill.dotColor.a > 0
-                width: 8; height: 8; radius: 4
-                color: pill.dotColor
-                anchors.verticalCenter: parent.verticalCenter
-                SequentialAnimation on opacity {
-                    running: pill.pulsing && !Theme.reduced
-                    loops: Animation.Infinite
-                    onRunningChanged: if (!running) parent.opacity = 1
-                    NumberAnimation { to: 0.3; duration: 600 }
-                    NumberAnimation { to: 1; duration: 600 }
-                }
-            }
-            Text {
-                text: pill.label
-                color: pill.accent ? Theme.purpleSoft : Theme.muted
-                font.family: Theme.fontFor(pill.label)
-                font.pixelSize: 13
-                anchors.verticalCenter: parent.verticalCenter
+        Layout.leftMargin: 10
+        visible: !win.compact
+        Layout.preferredHeight: 24
+        spacing: 10
+        Rectangle {
+            width: 8; height: 8; radius: 4
+            color: st.dotColor
+            SequentialAnimation on opacity {
+                running: st.pulsing && !Theme.reduced
+                loops: Animation.Infinite
+                onRunningChanged: if (!running) parent.opacity = 1
+                NumberAnimation { to: 0.3; duration: 600 }
+                NumberAnimation { to: 1; duration: 600 }
             }
         }
+        Text { Layout.fillWidth: true; text: st.label; color: Theme.muted; elide: Text.ElideRight
+               font.family: Theme.fontFor(st.label); font.pixelSize: 13; horizontalAlignment: Text.AlignLeft }
     }
 }

@@ -14,6 +14,6 @@ TextField {
         radius: 12
         color: Theme.surface2
         border.color: f.activeFocus ? Theme.purple : Theme.border2
-        border.width: 1
+        border.width: f.activeFocus ? 2 : 1
     }
 }

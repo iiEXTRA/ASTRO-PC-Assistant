@@ -56,10 +56,58 @@ def test_simple_commands(text, name, args):
     "شغل أحمر",                             # maybe a song
     "المراوح الداخل أحمر والطرف أبيض",       # inner / outer: the AI knows how
     "طف الإضاءة أحمر",                      # contradictory
-    "طف الجهاز", "وطي صوت الديسكورد", "نزل الصوت 20", "ارفع الصوت إلى 140",
+    "شغل البي سي", "لا تطف الجهاز", "نزل الصوت 20", "ارفع الصوت إلى 140",
     "انقل فوتوشوب للشاشة الثانية", "حط ديسكورد يمين الشاشة", "حط ديسكورد يمين", "انقل ديسكورد للشاشة الكبيرة",
     "انقل ديسكورد للشاشة الثانية وافتح ستيم",
     "افتح OBS Studio", "وقف", "ثيم زحل", "", "شغل طلال مداح",
 ])
 def test_doubtful_commands_go_to_the_ai(text):
     assert understand(text, INDEX) is None
+
+
+@pytest.mark.parametrize("text,name,args", [
+    ("اكتم المايك", "discord_voice", {"action": "mute"}),
+    ("شغل، ميوت من الدسكورد.", "discord_voice", {"action": "mute"}),
+    ("شيل كتم المايك", "discord_voice", {"action": "unmute"}),
+    ("شيل الميوت عني في الديسكورد", "discord_voice", {"action": "unmute"}),
+    ("حطني ديفن", "discord_voice", {"action": "deafen"}),
+    ("طلعني من الروم", "discord_leave_voice", {}),
+    ("مين في الروم", "discord_voice_members", {}),
+    ("ادخل روم الديوانية", "discord_join_voice", {"channel": "الديوانية"}),
+    ("قفّل شير سكرين في الدسكورد.", "discord_stop_share", {}),
+    ("افتح لي مشاركة شاشة.", "discord_share_screen", {"target": "screen"}),
+    ("شارك ستيم", "discord_share_screen", {"target": "Steam"}),
+    ("وطي صوت الديسكورد", "set_app_volume", {"app": "Discord", "change": -10}),
+    ("قفل ستيم", "close_app", {"app": "Steam"}),
+    ("طف الجهاز", "power_action", {"action": "shutdown"}),      # always asks for confirmation
+    ("طفي البيسي.", "power_action", {"action": "shutdown"}),
+    ("حول إضاءة البي سي والرامات إلى أبيض وأزرق.", "rgb_set_lighting", {"colors": ["white", "blue"]}),
+    ("حط ثيم البيسي الى كوزي.", "rgb_apply_theme", {"name": "كوزي"}),
+    ("شغل طلال مداح في اليوتيوب", "play_youtube", {"query": "طلال مداح"}),
+])
+def test_everyday_gulf_commands(text, name, args):
+    call = understand(text, INDEX)
+    assert call is not None and (call.name, call.args) == (name, args)
+
+
+@pytest.mark.parametrize("text,name", [      # really heard by the speech model
+    ("كفّل مشاركة شاشة.", "discord_stop_share"), ("اغفل المايك.", "discord_voice"),
+    ("إلغاء كتب مايك Discord.", "discord_voice"), ("المقطع السادق.", "media_control"),
+])
+def test_misheard_commands(text, name):
+    assert understand(text, INDEX).name == name
+
+
+@pytest.mark.parametrize("text", ["لا تكتم المايك", "وش صار في الشير", "قفل البيت", "افتح البيت", "سولف لي شوي",
+                                  "ادخل روم الديوانية وسو ديفن", "افتح فلورا"])
+def test_never_guesses_wildly(text):
+    assert understand(text, INDEX) is None
+
+
+def test_power_always_asks_first():
+    from astro_ai.core.permissions import Permission
+    from astro_ai.core.tools import ToolRegistry
+    from astro_ai.system.tools import register_system_tools
+    r = ToolRegistry()
+    register_system_tools(r)
+    assert r.get("power_action").permission is Permission.CONFIRM

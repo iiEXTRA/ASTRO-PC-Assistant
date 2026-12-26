@@ -11,7 +11,7 @@ import threading
 import time
 from typing import Any, Callable
 
-from PySide6.QtCore import Property, QObject, QTimer, QUrl, Signal, Slot
+from PySide6.QtCore import Property, QCoreApplication, QEvent, QObject, Qt, QTimer, QUrl, Signal, Slot
 from PySide6.QtMultimedia import QAudioOutput, QMediaPlayer
 
 from ..apps.index import AppIndex
@@ -28,7 +28,7 @@ from ..i18n import strings_for, tr
 from ..system.win import foreground_is_fullscreen
 from ..voice import speech_pack
 from ..voice.audio_input import EndpointConfig, MicRecorder, list_input_devices
-from ..voice.hotkey import GlobalHotkey, HotkeyError
+from ..voice.hotkey import MOD_ALT, MOD_CONTROL, MOD_SHIFT, MOD_WIN, GlobalHotkey, HotkeyError, combo_name
 from ..voice.stt import SpeechToText, has_cuda, pick_model
 from ..voice.tts import TextToSpeech
 
@@ -110,6 +110,10 @@ class Backend(QObject):
         self._apps: list[dict] = []
         self._mics: list[dict] = []
         self._dashboard_active = False
+        self._by_shortcut = False        # the running command was started with the global shortcut
+        self._capturing = False          # Settings is waiting for the new shortcut
+        self._capture_text = ""
+        self._capture_combo = ""
         self._rgb_cache: dict | None = None
         self._lighting_setup = ""        # "" | running | ok | denied | failed
         self._update_state = ""          # "" | checking | none | available | downloading | ready | error | dev
@@ -140,7 +144,10 @@ class Backend(QObject):
         self._clock.timeout.connect(self._refresh_recent)
         self._clock.start()
 
-        self.hotkey = GlobalHotkey(on_press=lambda: self._ui(self._on_hotkey),
+        self._capture_timer = QTimer(self, singleShot=True, interval=15000)
+        self._capture_timer.timeout.connect(self.cancelHotkeyCapture)
+
+        self.hotkey = GlobalHotkey(on_press=lambda: self._ui(self._on_shortcut),
                                    on_release=lambda: self._ui(self._on_hotkey_release))
         self._load_history()
 
@@ -263,20 +270,96 @@ class Backend(QObject):
         try:
             self.hotkey.start(combo)
         except HotkeyError as exc:
-            self._set(hotkey_error=tr(self._lang, "err.hotkey", detail=str(exc)))
-            self._emit_settings()
+            error = tr(self._lang, "err.hotkey", detail=tr(self._lang, "hk." + exc.code))
             old = self.storage.get("hotkey.combo")
             if save and old != combo:
                 try:
-                    self.hotkey.start(old)
+                    self.hotkey.start(old)      # the old one keeps working: say why, once
+                    self.toast(error)
+                    error = ""
                 except HotkeyError:
                     pass
+            self._set(hotkey_error=error)
+            self._emit_settings()
             return False
         if save:
             self.storage.set("hotkey.combo", combo)
         self._set(hotkey_error="")
         self._emit_settings()
         return True
+
+    # Settings -> press the new shortcut. The keys are read from the key events themselves, so any
+    # keyboard language works; the current shortcut is let go meanwhile, or pressing it would talk.
+    @Slot()
+    def startHotkeyCapture(self) -> None:
+        if self._capturing:
+            return
+        self.hotkey.stop()
+        self._capture_combo = ""
+        self._set(capturing=True, capture_text="")
+        QCoreApplication.instance().installEventFilter(self)
+        self._capture_timer.start()
+
+    @Slot()
+    def cancelHotkeyCapture(self) -> None:
+        if self._capturing:
+            self._end_capture()
+            self.apply_hotkey(self.storage.get("hotkey.combo"), save=False)
+
+    def _end_capture(self) -> None:
+        self._capture_timer.stop()
+        QCoreApplication.instance().removeEventFilter(self)
+        self._set(capturing=False, capture_text="")
+
+    def eventFilter(self, obj, ev) -> bool:   # noqa: N802 - Qt name; installed only while capturing
+        if not self._capturing:
+            return False
+        kind = ev.type()
+        if kind == QEvent.Type.ShortcutOverride:
+            ev.accept()
+            return True
+        if kind == QEvent.Type.KeyPress:
+            if not ev.isAutoRepeat():
+                self._capture_key(ev)
+            return True
+        if kind == QEvent.Type.KeyRelease:
+            # Taken on release: registered while still held down, the shortcut would fire at once.
+            if self._capture_combo and not ev.isAutoRepeat():
+                combo = self._capture_combo
+                self._end_capture()
+                if self.apply_hotkey(combo):
+                    self.toast(tr(self._lang, "set.saved"))
+            return True
+        if kind == QEvent.Type.ApplicationDeactivate:
+            self._ui(self.cancelHotkeyCapture)
+        return False
+
+    def _capture_key(self, ev) -> None:
+        held = ev.modifiers()
+        mods = sum(bit for m, bit in ((Qt.KeyboardModifier.ControlModifier, MOD_CONTROL),
+                                      (Qt.KeyboardModifier.AltModifier, MOD_ALT),
+                                      (Qt.KeyboardModifier.ShiftModifier, MOD_SHIFT),
+                                      (Qt.KeyboardModifier.MetaModifier, MOD_WIN)) if held & m)
+        vk = ev.nativeVirtualKey()
+        if vk in (0x10, 0x11, 0x12, 0x5B, 0x5C) or 0xA0 <= vk <= 0xA5:      # only Ctrl, Shift... so far
+            names = [n for n, bit in (("Ctrl", MOD_CONTROL), ("Alt", MOD_ALT), ("Shift", MOD_SHIFT), ("Win", MOD_WIN))
+                     if mods & bit]
+            self._set(capture_text=" + ".join(names + ["…"]))
+            return
+        if vk == 0x1B and not mods:
+            self._ui(self.cancelHotkeyCapture)
+            return
+        try:
+            self._capture_combo = combo_name(mods, vk)
+            self._set(capture_text=self._capture_combo.replace("+", " + "))
+        except HotkeyError as exc:
+            self._capture_combo = ""
+            self._set(capture_text=tr(self._lang, "hk." + exc.code))
+
+    def _on_shortcut(self) -> None:
+        """The global shortcut: always answered on screen, also when ASTRO's own window is in front."""
+        self._by_shortcut = True
+        self._on_hotkey()
 
     def _on_hotkey(self) -> None:
         s = self._state
@@ -488,6 +571,7 @@ class Backend(QObject):
     # ------------------------------------------------------------- slots ---
     @Slot()
     def talk(self) -> None:
+        self._by_shortcut = False
         self._on_hotkey()
 
     @Slot()
@@ -513,6 +597,7 @@ class Backend(QObject):
             self.toast(tr(self._lang, "msg.busy"))
             return
         self._player.stop()
+        self._by_shortcut = False
         self._begin("thinking")
         self._set(transcript=text)
         self._worker = threading.Thread(target=self._run_command, args=(text, "text"), name="cmd", daemon=True)
@@ -561,11 +646,6 @@ class Backend(QObject):
             self._check_motion()
         self._emit_settings()
         self.toast(tr(self._lang, "set.saved"))
-
-    @Slot(str)
-    def setHotkey(self, combo: str) -> None:
-        if self.apply_hotkey(combo.strip()):
-            self.toast(tr(self._lang, "set.saved"))
 
     @Slot(str)
     def saveApiKey(self, key: str) -> None:
@@ -703,18 +783,43 @@ class Backend(QObject):
         lights = self.lights
         s = lights.summary() if lights else {"status": "off", "state": {}, "ram": {}, "other": {}, "devices": []}
         fans, rings, sticks = [], {"inner": [], "outer": []}, []
+        hub = bool(lights and lights.has_hub)
         if lights:
-            if lights.fan_count():
-                fans = [{"inner": hex_of(f["inner"]), "outer": hex_of(f["outer"])} for f in lights.current_fan_colors()]
+            s["state"]["effect"] = lights._fan_fx(s["state"]["effect"]) if s["state"]["effect"] != "custom" else "custom"
+            if lights.has("fans"):      # other makers do not say how many fans: a picture of three
+                fans = [{"inner": hex_of(f["inner"]), "outer": hex_of(f["outer"])}
+                        for f in lights.current_fan_colors()[:None if hub else 3]]
             rings = {k: [hex_of(c) for c in v] for k, v in lights.ring_colors().items()}
             sticks = [[hex_of(c) for c in leds] for leds in lights.ram_colors()]
         return {"status": s["status"], "state": s["state"], "ram": s["ram"], "other": s["other"],
                 "devices": s["devices"], "current": self.storage.get("rgb.theme") or "",
                 "pulse": bool(self.storage.get("rgb.listen_pulse")),
-                "fans": fans, "fansPerPort": lights.fans_per_port if lights else 3,
+                "fans": fans, "fansPerPort": lights.fans_per_port if lights else 3, "hub": hub,
+                "fanType": self.storage.get("rgb.fan_type") or "",       # "" = not asked yet
+                "fanKind": lights.kind_of_fans if lights else "dual",
                 "restricted": bool(lights and lights.restricted),
                 "engine": openrgb_exe().is_file() or any(d["kind"] != "fans" for d in s["devices"]),
                 "rings": rings, "sticks": sticks}
+
+    @Slot(str)
+    def setFanType(self, kind: str) -> None:
+        """dual | inner | outer | none: what lights up in the user's fans."""
+        from ..rgb.engine import FAN_TYPES
+        if kind not in FAN_TYPES:
+            return
+        self.storage.set("rgb.fan_type", kind)
+        if self.lights is not None:
+            self.lights.set_fan_type(kind)
+        self._emit_rgb()
+
+    @Slot(str, bool)
+    def setFanDevice(self, key: str, is_fan: bool) -> None:
+        """The user says a device is (not) what lights the case fans."""
+        if self.lights is None:
+            return
+        self.lights.set_fan_device(key, is_fan)
+        self.storage.set("rgb.fan_devices", dict(self.lights.fan_devices))
+        self._emit_rgb()
 
     def _zone(self, target: str):
         """A copy of one part's look (fans | ram | other) to change, or None."""
@@ -776,11 +881,14 @@ class Backend(QObject):
     def setZoneEffect(self, target: str, effect: str) -> None:
         from ..rgb.engine import FAN_EFFECTS, OTHER_EFFECTS, RAM_EFFECTS
         st = self._zone(target)
-        if st is None or effect not in {"ram": RAM_EFFECTS, "other": OTHER_EFFECTS}.get(target, FAN_EFFECTS):
+        if st is None or effect not in {"ram": RAM_EFFECTS, "other": OTHER_EFFECTS}.get(
+                target, FAN_EFFECTS if self.lights.has_hub else OTHER_EFFECTS):
             return
         if target == "fans" and effect != "custom" and st.effect == "custom" and st.fans:
             # keep the look: the first fan's two colours become the ring colours
-            st.colors, st.outer = [st.fans[0]["inner"]], [st.fans[0]["outer"]]
+            kind = self.lights.kind_of_fans
+            st.colors, st.outer = ([st.fans[0]["inner"]], [st.fans[0]["outer"]]) if kind == "dual" else (
+                [st.fans[0]["outer" if kind == "outer" else "inner"]], None)
         if target == "fans" and effect == "custom":
             st.fans = self.lights.current_fan_colors()
         st.effect, st.on = effect, True
@@ -805,11 +913,7 @@ class Backend(QObject):
         if target != "fans":
             st.colors = cols
         else:
-            st.colors = cols if ring == "inner" else rings["inner"]
-            st.outer = cols if ring == "outer" else rings["outer"]
-            st.fans = None
-            if st.effect == "custom":
-                st.effect = "static"
+            self._ring_colours(st, ring, cols, rings)
         st.on = True
         if st.effect == "off":
             st.effect = "static"
@@ -828,12 +932,19 @@ class Backend(QObject):
             rings = self.lights.ring_colors()
             cols = rings[ring]
             cols = (cols + [cols[-1]] * 4)[:count]
+            self._ring_colours(st, ring, cols, rings)
+        self._put(target, st)
+
+    def _ring_colours(self, st, ring: str, cols: list, rings: dict) -> None:
+        """New colours for one ring; fans with a single light have just the one list."""
+        if self.lights.kind_of_fans == "dual":
             st.colors = cols if ring == "inner" else rings["inner"]
             st.outer = cols if ring == "outer" else rings["outer"]
-            st.fans = None
-            if st.effect == "custom":
-                st.effect = "static"
-        self._put(target, st)
+        else:
+            st.colors, st.outer = cols, None
+        st.fans = None
+        if st.effect == "custom":
+            st.effect = "static"
 
     @Slot("QVariantList", str, str)
     def setFanColor(self, fans: list, ring: str, hexcolor: str) -> None:
@@ -844,6 +955,8 @@ class Backend(QObject):
         col = parse_color(hexcolor)
         if col is None:
             return
+        if self.lights.kind_of_fans != "dual":
+            ring = "both"
         st = self.lights.fans.copy()
         st.fans = self.lights.current_fan_colors()
         st.effect, st.on, st.outer = "custom", True, None
@@ -940,6 +1053,8 @@ class Backend(QObject):
     recent = Property("QVariantList", _g("recent"), notify=convChanged)
     conversation = Property("QVariantList", _g("conversation"), notify=convChanged)
     confirmText = Property(str, _g("confirm_text"), notify=changed)
+    capturing = Property(bool, _g("capturing"), notify=changed)
+    captureText = Property(str, _g("capture_text"), notify=changed)
     hotkeyError = Property(str, _g("hotkey_error"), notify=changed)
     reducedMotion = Property(bool, _g("reduced"), notify=changed)
     apps = Property("QVariantList", _g("apps"), notify=listsChanged)
@@ -951,8 +1066,8 @@ class Backend(QObject):
         return self._state in BUSY_STATES or self._state == "speaking"
 
     def _overlay_visible(self) -> bool:
-        # The dashboard already shows everything when it is the active window.
-        return self._state != "idle" and not self._dashboard_active
+        # What was started inside the window is already shown there.
+        return self._state != "idle" and (self._by_shortcut or not self._dashboard_active)
 
     def _stt_chip_text(self) -> str:
         return self._t.get(self._stt_chip, self._stt_chip)   # or a ready text: "downloading 40%"

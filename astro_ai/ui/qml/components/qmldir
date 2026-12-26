@@ -12,3 +12,7 @@ Spinner 1.0 Spinner.qml
 ColorWheel 1.0 ColorWheel.qml
 WheelButton 1.0 WheelButton.qml
 NSwitch 1.0 NSwitch.qml
+FanPicture 1.0 FanPicture.qml
+FanTypeDialog 1.0 FanTypeDialog.qml
+CommandBar 1.0 CommandBar.qml
+Segmented 1.0 Segmented.qml

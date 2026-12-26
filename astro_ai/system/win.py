@@ -23,6 +23,14 @@ def make_no_activate(hwnd: int) -> None:
     user32.SetWindowLongW(hwnd, GWL_EXSTYLE, style | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW | WS_EX_TOPMOST)
 
 
+def keep_on_top(hwnd: int) -> bool:
+    """Lift the overlay above every other always-on-top window, without taking focus.
+    Returns whether Windows really shows it."""
+    user32 = ctypes.windll.user32
+    user32.SetWindowPos(wt.HWND(hwnd), wt.HWND(-1), 0, 0, 0, 0, 0x0001 | 0x0002 | 0x0010 | 0x0200)
+    return bool(user32.IsWindowVisible(wt.HWND(hwnd)))
+
+
 def foreground_is_fullscreen(own_pid: int | None = None) -> bool:
     """True when the window in front covers its whole monitor (games, videos)."""
     user32 = ctypes.windll.user32

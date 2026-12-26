@@ -783,7 +783,12 @@ def stop_share() -> bool:
     with _uia():
         win = _window()
         _ready(win)
-        stop = _stop_stream_button(win, timeout=0.8)
+        stop = _stop_stream_button(win)
+        if stop is None:
+            btn = _share_button(win)
+            if btn is not None and _state(btn) is False:
+                return False          # "Share Your Screen" is there and off: nothing to stop, no waiting
+            stop = _stop_stream_button(win, timeout=0.8)
         if stop is not None:
             if not _click(win, stop):
                 raise DiscordError("not_clickable")

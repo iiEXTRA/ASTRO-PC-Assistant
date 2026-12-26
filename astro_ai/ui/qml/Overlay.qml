@@ -2,13 +2,11 @@ import QtQuick
 import QtQuick.Layouts
 import "components"
 
-// Activation-shortcut capsule: top-center, always on top, never takes focus.
+// Activation-shortcut capsule: top-center (placed by app.py), always on top, never takes focus.
 Window {
     id: ov
     width: 640
     height: 96
-    x: Screen.virtualX + (Screen.width - width) / 2
-    y: Screen.virtualY + 24
     color: "transparent"
     flags: Qt.Tool | Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint | Qt.WindowDoesNotAcceptFocus
     visible: false
@@ -28,18 +26,19 @@ Window {
     }
     Component.onCompleted: sync()
     function sync() {
-        if (backend.overlayVisible && !ov.visible) { capsule.opacity = 0; ov.visible = true; capsule.opacity = 1 }
-        else if (!backend.overlayVisible && ov.visible) { capsule.opacity = 0; hideTimer.restart() }
+        if (backend.overlayVisible) { hideTimer.stop(); ov.visible = true; capsule.opacity = 1 }   // also when it was fading out
+        else if (ov.visible && !hideTimer.running) { capsule.opacity = 0; hideTimer.start() }
     }
     Timer { id: hideTimer; interval: 220; onTriggered: if (!backend.overlayVisible) ov.visible = false }
 
     Rectangle {
         id: capsule
+        opacity: 0
         anchors.centerIn: parent
         width: 600
         height: 72
         radius: 36
-        color: Qt.rgba(15 / 255, 15 / 255, 24 / 255, 0.94)
+        color: Qt.rgba(20 / 255, 18 / 255, 33 / 255, 0.96)
         border.width: 1
         border.color: ov.st === "done" || ov.st === "speaking" ? "#1E4D33"
                       : ov.st === "error" ? "#5B2130" : ov.st === "confirm" ? "#5C4313" : Theme.border2
@@ -83,7 +82,7 @@ Window {
                 }
                 color: ov.st === "error" ? Theme.red : Theme.text
                 font.family: Theme.fontFor(text)
-                font.pixelSize: 16
+                font.pixelSize: 17
                 font.weight: Font.Medium
                 elide: Text.ElideRight
                 maximumLineCount: 2
@@ -99,13 +98,13 @@ Window {
 
             Pill_ {
                 visible: ov.st === "confirm"
-                label: Theme.rtl ? "تأكيد" : "Confirm"
-                fill: Theme.purple; fg: "#0A0A10"
+                label: ov.t["act.confirm"]
+                fill: Theme.purple; fg: "#12061F"
                 onClicked: backend.answerConfirm(true)
             }
             Pill_ {
                 visible: ["executing", "thinking", "transcribing", "loading", "confirm", "speaking", "listening"].indexOf(ov.st) >= 0
-                label: Theme.rtl ? "إلغاء" : "Cancel"
+                label: ov.t["act.cancel"]
                 onClicked: ov.st === "confirm" ? backend.answerConfirm(false) : backend.cancel()
             }
         }
@@ -123,7 +122,7 @@ Window {
     component Pill_: Rectangle {
         id: p
         property string label
-        property color fill: "#1F1F2E"
+        property color fill: Theme.border2
         property color fg: Theme.text
         signal clicked()
         implicitWidth: lbl.implicitWidth + 30

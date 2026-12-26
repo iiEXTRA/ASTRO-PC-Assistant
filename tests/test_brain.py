@@ -178,3 +178,28 @@ def test_unconfirmed_local_command_is_not_called_done():
     orch, _ = build([], lambda a, c: ToolResult(True, "sent", verified=None), quick=True)
     orch._local = lambda text: ToolCall(None, "launch_app", {"name": "Steam"})
     assert "ما قدرت أتأكد" in orch.handle("افتح ستيم", 1, threading.Event()).reply
+
+
+def test_done_is_never_said_when_everything_failed():
+    """The AI once answered "تم، نقلت لك كلاود" after the only step had failed."""
+    orch, _ = build([LLMReply(calls=[ToolCall("1", "launch_app", {"name": "Claude"})]), LLMReply(text="تم، فتحت لك كلاود")],
+                    lambda a, c: ToolResult(False, "no such app"))
+    r = orch.handle("افتح كلاود", 1, threading.Event())
+    assert r.status == "failed" and "ما ضبطت" in r.reply and "تم" not in r.reply.split()
+
+
+def test_done_without_doing_anything_is_sent_back_once():
+    ran = []
+    orch, provider = build([LLMReply(text="تم، فتحت لك ستيم"),
+                            LLMReply(calls=[ToolCall("1", "launch_app", {"name": "Steam"})]), LLMReply(text="تم، فتحته")],
+                           lambda a, c: ran.append(a["name"]) or ToolResult(True, "ok", verified=True))
+    assert orch.handle("افتح ستيم", 1, threading.Event()).reply == "تم، فتحته" and ran == ["Steam"]
+    orch, _ = build([LLMReply(text="تم"), LLMReply(text="تم")], lambda a, c: ToolResult(True, "ok"))
+    assert orch.handle("افتح ستيم", 1, threading.Event()).status == "failed"
+
+
+def test_honest_and_casual_answers_are_left_alone():
+    from astro_ai.brain.orchestrator import claims_done
+    assert claims_done("تم، فتحته") and claims_done("Done, opened it")
+    for t in ("ما قدرت أفتحه", "هلا والله", "تمام، وش تبي؟", "ما لقيت البرنامج"):
+        assert not claims_done(t)

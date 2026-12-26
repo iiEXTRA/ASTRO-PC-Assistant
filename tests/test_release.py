@@ -87,6 +87,13 @@ def test_speech_model_choice():
     assert pick_model("auto", True) == "large-v3-turbo" and pick_model("auto", False) == "small"
     assert pick_model("medium", True) == "medium"
     assert best_spoken([("tr", 0.6), ("ar", 0.3), ("en", 0.1)]) == "ar"
+    assert best_spoken([("en", 0.9), ("ar", 0.05)]) == "en" and best_spoken([("en", 0.5), ("ar", 0.4)]) == "ar"
+
+
+def test_phantom_sentences_are_dropped():
+    from astro_ai.voice.stt import is_noise
+    assert is_noise(" اشتركوا في القناة.") and is_noise("شكراً للمشاهدة.") and is_noise("Thanks for watching!")
+    assert not is_noise("شغل موسيقى هادية") and not is_noise("افتح القناة")
 
 
 def test_plain_letter_f_is_not_a_shortcut():

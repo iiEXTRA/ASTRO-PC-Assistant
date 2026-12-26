@@ -3,10 +3,16 @@
 Deliberately strict: every word of the sentence must be known and fit one simple command.
 Anything else (a second request, a name, "not", a question, an unusual word) returns None and
 goes to the AI as before, so a sentence is never half understood.
+
+One exception: speech recognition mixes up letters that sound alike ("كتب مايك" for "كتم المايك").
+A sentence that sounds almost exactly like ONE of the plain commands in `_SAID` counts as that
+command. Shutting down always asks for confirmation, so a wrong guess can never do harm.
 """
 from __future__ import annotations
 
 import re
+
+from rapidfuzz import fuzz
 
 from ..rgb.colors import COLORS, THEMES, _ALIASES, _THEME_ALIASES
 from .llm import ToolCall
@@ -15,18 +21,20 @@ _DIGITS = str.maketrans("٠١٢٣٤٥٦٧٨٩", "0123456789")
 # words that carry no meaning of their own
 _FILLER = {"استرو", "astro", "يا", "لو", "سمحت", "تكفى", "ممكن", "لي", "ابي", "ابغى", "ابغاك", "ابيك", "الحين",
            "please", "the", "my", "طيب"}
-_SET = {"حول", "حولي", "غير", "غيري", "غيرلي", "خل", "خلي", "حط", "حطي", "سو", "سوي", "بدل", "اقلب", "شغل", "لون",
+_SET = {"حول", "حولي", "غير", "غيري", "غيرلي", "خل", "خلي", "خلوا", "حط", "حطي", "سو", "سوي", "سووا", "بدل", "اقلب", "شغل", "لون",
         "تصير", "يصير", "يكون", "تكون", "set", "change", "make", "turn", "switch", "color", "colour"}
 _JOIN = {"مع", "و", "الى", "على", "ل", "and", "with", "to"}
 _LIGHT = {"اضاءه", "اضائه", "اضاءة", "لايتنق", "انوار", "ليتات", "لمبات", "lights", "light", "lighting", "rgb"}
-_TARGET = {"رامات": "ram", "رام": "ram", "ram": "ram", "مراوح": "fans", "fans": "fans"}
+_TARGET = {"رامات": "ram", "رام": "ram", "ram": "ram", "مراوح": "fans", "fans": "fans",
+           "كيبورد": "other", "كيبوره": "other", "ماوس": "other", "مذربورد": "other", "ستربات": "other",
+           "keyboard": "other", "mouse": "other", "motherboard": "other"}
 _EFFECT = {"ثابت": "static", "ثابته": "static", "static": "static", "تتنفس": "breathing", "يتنفس": "breathing",
            "تنفس": "breathing", "breathing": "breathing", "شهاب": "meteor", "ميتيور": "meteor", "meteor": "meteor",
            "نيون": "neon", "neon": "neon", "رينبو": "rainbow", "rainbow": "rainbow", "تمتزج": "mixing"}
 _OFF = {"طف", "طفي", "اطفي", "اطف", "طفيلي"}
 _ON = {"شغل", "شغلي", "ولع", "شب"}
 _UP = {"علي", "عل", "ارفع", "زيد", "زود", "ازيد"}
-_DOWN = {"وطي", "وط", "نزل", "خفض", "خفف", "قلل", "قصر"}
+_DOWN = {"وطي", "وط", "نزل", "خفض", "خفف", "قلل", "قصر", "قل"}
 _APPS = {"ديسكورد": "Discord", "دسكورد": "Discord", "ستيم": "Steam", "كروم": "Google Chrome",
          "سبوتيفاي": "Spotify", "اوبرا": "Opera GX Browser", "اوبيرا": "Opera GX Browser"}
 
@@ -38,23 +46,65 @@ _SCREEN = {"main": "رئيسيه|اساسيه|main|primary", "1": "اولي|وح
            "left": "يسار|يسري|اللي يسار|اللي علي يسار|left", "above": "فوق|اللي فوق|علويه|top|upper",
            "below": "تحت|اللي تحت|سفليه|bottom|lower"}
 
+_PC = r"(ال)?(بي سي|جهاز|كمبيوتر|كومبيوتر|pc|computer)"
+_STOP = "(وقف|وقفي|قفل|اقفل|سكر|طف|طفي|اطفي|انهي|شيل|الغ|الغي)"
+_UNDO = "(شيل|شيلي|فك|فكي|الغ|الغي|الغاء|طف|طفي|وقف)"
+_DO = "((سو|سوي|سولي|حط|حطني|حطي|شغل|افتح|خلني|عطني) )?"
 _WHOLE: list[tuple[str, str, dict]] = [
     (r"(اكتم|سكت) (ال)?صوت|mute( volume| sound)?", "set_volume", {"muted": True}),
     (r"(فك|الغ|الغي|شيل) (ال)?كتم( الصوت)?|رجع الصوت|unmute( volume| sound)?", "set_volume", {"muted": False}),
-    (r"وقف (ال)?(اغنيه|فيديو|مقطع|موسيقى)|pause( music| video)?", "media_control", {"action": "pause"}),
+    (r"(وقف|وقفي) (ال)?(اغنيه|فيديو|مقطع|موسيقى)|pause( music| video)?", "media_control", {"action": "pause"}),
     (r"كمل (ال)?(اغنيه|فيديو|مقطع|موسيقى)|resume( music| video)?", "media_control", {"action": "play"}),
     (r"((ال)?(اغنيه|مقطع|فيديو) )?(التالي|التاليه|اللي بعده|اللي بعدها)|next( song| video| track)?",
      "media_control", {"action": "next"}),
-    (r"(ال)?(اغنيه|مقطع) (السابق|السابقه|اللي قبلها|اللي قبله)|previous( song| track)?",
+    (r"(ال)?(اغنيه|مقطع|فيديو) (السابق|السابقه|اللي قبلها|اللي قبله)|previous( song| track)?",
      "media_control", {"action": "previous"}),
-    (r"(وقف|قفل|سكر) (ال)?(شير|بث|سكرين شير|مشاركه)", "discord_stop_share", {}),
-    (r"(شارك|شير) شاشتي|(افتح|شغل|سو) (ال)?(شير|سكرين شير)", "discord_share_screen", {"target": "screen"}),
-    (r"(اطلع|اخرج|اطلعني|اقطع) من (ال)?روم", "discord_leave_voice", {}),
-    (r"(سو )?ميوت", "discord_voice", {"action": "mute"}),
-    (r"(شيل|فك|الغ|الغي) (ال)?ميوت", "discord_voice", {"action": "unmute"}),
-    (r"(سو )?ديفن", "discord_voice", {"action": "deafen"}),
-    (r"(شيل|فك|الغ|الغي) (ال)?ديفن", "discord_voice", {"action": "undeafen"}),
+    (_STOP + r" (ال)?(شير|شير سكرين|بث|سكرين شير|مشاركه|مشاركه (ال)?شاشه)|stop (sharing|screen share|streaming)",
+     "discord_stop_share", {}),
+    (r"(شارك|شير) (شاشتي|ال?شاشه)|(افتح|شغل|سو|سوي|ابدا) (ال)?(شير|بث|سكرين شير|شير سكرين|مشاركه (ال)?شاشه)"
+     r"|share screen", "discord_share_screen", {"target": "screen"}),
+    (r"(اطلع|اخرج|اطلعني|طلعني|خرجني|اقطع) من (ال)?(روم|قناه|مكالمه)|leave (voice|room|call)", "discord_leave_voice", {}),
+    (_DO + r"(ال)?(ميوت)|(اكتم|سكت|قفل|اقفل|سكر|طف|طفي|كتم|كاتم) (ال)?(مايك|مايكي|مايكروفون)"
+     r"|(سو|سوي|شغل) (ال)?كتم (ال)?مايك|mute( me| mic| microphone)", "discord_voice", {"action": "mute"}),
+    (_UNDO + r" (ال)?(ميوت|كتم (ال)?مايك)|(افتح|شغل) (ال)?(مايك|مايكي|مايكروفون)|unmute( me| mic| microphone)",
+     "discord_voice", {"action": "unmute"}),
+    (_DO + r"(ال)?(ديفن|دفن)|deafen( me)?", "discord_voice", {"action": "deafen"}),
+    (_UNDO + r" (ال)?(ديفن|دفن)|undeafen( me)?", "discord_voice", {"action": "undeafen"}),
+    (r"(مين|من) (اللي )?(في|ب|موجود في) ?(ال)?روم|who.?s in (voice|room)", "discord_voice_members", {}),
+    (r"(طف|طفي|اطفي|سكر|قفل) " + _PC + r"|(shut ?down|turn off)( pc| computer)?", "power_action", {"action": "shutdown"}),
+    (r"(اعد|عيد|سو|سوي) (ال)?(تشغيل|ريستارت|رستارت)( (ل)?" + _PC + r")?|رستر( " + _PC + r")?|restart( pc| computer)?",
+     "power_action", {"action": "restart"}),
+    (r"(نوم|نيم) " + _PC, "power_action", {"action": "sleep"}),
+    (r"(الغ|الغي|وقف) (ال)?(اطفاء|ريستارت|اعاده تشغيل)|cancel shutdown", "cancel_shutdown", {}),
 ]
+# How people say them: only for sentences that match nothing exactly (see _sounds_like)
+_SAID: list[tuple[str, str, dict]] = [(p, name, args) for phrases, name, args in [
+    ("اكتم المايك|سو ميوت|قفل المايك|كتم المايك", "discord_voice", {"action": "mute"}),
+    ("شيل كتم المايك|الغ كتم المايك|شيل الميوت|فك الميوت|افتح المايك|شغل المايك|الغاء كتم المايك",
+     "discord_voice", {"action": "unmute"}),
+    ("سو ديفن|حطني ديفن", "discord_voice", {"action": "deafen"}),
+    ("شيل الديفن|فك الديفن", "discord_voice", {"action": "undeafen"}),
+    ("اطلع من الروم|طلعني من الروم|اخرج من الروم", "discord_leave_voice", {}),
+    ("قفل الشير|وقف الشير|وقف البث|قفل سكرين شير|قفل مشاركة الشاشة|طف سكرين شير|طف الشير سكرين", "discord_stop_share", {}),
+    ("شارك شاشتي|افتح سكرين شير|افتح الشير|افتح مشاركة الشاشة|شغل سكرين شير", "discord_share_screen", {"target": "screen"}),
+    ("اكتم الصوت", "set_volume", {"muted": True}),
+    ("ارفع الصوت|علي الصوت|زود الصوت", "set_volume", {"change": 10}),
+    ("وطي الصوت|نزل الصوت|قصر الصوت|خفض الصوت", "set_volume", {"change": -10}),
+    ("وقف الاغنية|وقف الفيديو|وقف المقطع", "media_control", {"action": "pause"}),
+    ("كمل الاغنية|كمل الفيديو|كمل المقطع", "media_control", {"action": "play"}),
+    ("المقطع السابق|الاغنية السابقة", "media_control", {"action": "previous"}),
+    ("المقطع التالي|الاغنية التالية", "media_control", {"action": "next"}),
+    ("طف الاضاءة|طفي الاضاءة", "rgb_power", {"on": False}),
+    ("شغل الاضاءة", "rgb_power", {"on": True}),
+    ("طف البي سي|طفي الجهاز|طف الكمبيوتر", "power_action", {"action": "shutdown"}),
+    ("نوم الجهاز", "power_action", {"action": "sleep"}),
+] for p in phrases.split("|")]
+_SOUND_MIN, _SOUND_MARGIN = 86, 7
+# negations and questions: never guessed at
+_NO_GUESS = {"لا", "ما", "مو", "لاتطف", "لاتقفل", "وش", "ايش", "كم", "ليش", "كيف", "متي", "وين", "مين", "هل", "بدون", "الا",
+             "not", "dont", "don't", "what", "how", "why", "is"}
+_SOUND = str.maketrans({"ق": "ك", "غ": "ك", "ج": "ك", "ط": "ت", "ض": "د", "ص": "س", "ث": "س", "ش": "س", "ذ": "ز", "ظ": "ز",
+                        "ح": "ه", "خ": "ه", "ع": "ا", "ء": "ا", "ئ": "ي"})
 
 
 def _fold(text: str) -> str:
@@ -68,7 +118,7 @@ def _fold(text: str) -> str:
 _FILLER = {_fold(w) for w in _FILLER}
 _JOIN = {_fold(w) for w in _JOIN}
 _LIGHT = {_fold(w) for w in _LIGHT}
-_COLOR = {_fold(k): v for k, v in _ALIASES.items()} | {k: k for k in COLORS}
+_COLOR = {_fold(k): v for k, v in _ALIASES.items()} | {k: k for k in COLORS} | {"ازرق سماوي": "light blue"}
 _WHOLE_RE = [(re.compile(re.sub("ى", "ي", p)), name, args) for p, name, args in _WHOLE]
 
 
@@ -86,7 +136,7 @@ def _known(word: str) -> bool:
 def _lighting(words: list[str]) -> ToolCall | None:
     colors: list[str] = []
     effect = target = None
-    light = False
+    light = both = False
     verbs: set[str] = set()
     i = 0
     while i < len(words):
@@ -98,6 +148,7 @@ def _lighting(words: list[str]) -> ToolCall | None:
             continue
         if not _known(w) and w not in _OFF | _ON | _UP | _DOWN and len(w) > 3 and w[0] in "ول":
             rest = _bare(w[1:])          # "وازرق" = and blue, "لاحمر" = to red
+            both = both or (w[0] == "و" and rest in _TARGET and light)   # "الاضاءه والرامات": everything
             if rest in _COLOR or rest in _TARGET or rest in _EFFECT:
                 w = rest
         if w in _COLOR:
@@ -120,7 +171,7 @@ def _lighting(words: list[str]) -> ToolCall | None:
         i += 1
     if not light and not target:
         return None                      # "شغل احمر" could be a song
-    extra = {"target": target} if target and target != "all" else {}
+    extra = {"target": target} if target and target != "all" and not both else {}
     if colors or effect:
         if verbs & (_OFF | _UP | _DOWN) or len(colors) > 4:
             return None
@@ -141,11 +192,21 @@ def _lighting(words: list[str]) -> ToolCall | None:
     return None
 
 
-def _volume(text: str) -> ToolCall | None:
+def _volume(text: str, index=None) -> ToolCall | None:
     m = re.fullmatch(r"(\w+) (?:ال)?صوت(?: (شوي|شويه|كثير|مره))?", text)
     if m and m.group(1) in _UP | _DOWN:
         step = 25 if m.group(2) in ("كثير", "مره") else 10
         return ToolCall(None, "set_volume", {"change": step if m.group(1) in _UP else -step})
+    m = re.fullmatch(r"(?:اكتم|سكت) (?:ال)?صوت (.+)", text)
+    if m and (app := _installed(m.group(1), index)):
+        return ToolCall(None, "set_app_volume", {"app": app, "muted": True})
+    m = re.fullmatch(r"(?:(\w+) )?(?:ال)?صوت (\D+?)(?: (?:الي|علي) (\d{1,3}) ?(?:%|بالميه|في الميه)?)?", text)
+    if m and m.group(1) in _UP | _DOWN and (app := _installed(m.group(2), index)):
+        if m.group(3) is None:
+            return ToolCall(None, "set_app_volume", {"app": app, "change": 10 if m.group(1) in _UP else -10})
+        if int(m.group(3)) <= 100:
+            return ToolCall(None, "set_app_volume", {"app": app, "level": int(m.group(3))})
+        return None
     m = re.fullmatch(r"(?:(\w+) )?(?:ال)?صوت (?:(?:الي|علي) |ل ?)(\d{1,3}) ?(?:%|بالميه|في الميه)?", text) \
         or re.fullmatch(r"(?:(set) )?(?:the )?volume (?:to )?(\d{1,3}) ?%?", text)
     if m and int(m.group(2)) <= 100 and (m.group(1) in (None, "set") or m.group(1) in _UP | _DOWN | _SET):
@@ -154,7 +215,7 @@ def _volume(text: str) -> ToolCall | None:
 
 
 def _theme(text: str, custom: dict) -> ToolCall | None:
-    m = re.fullmatch(r"(?:(\w+) )?(?:ال)?(?:ثيم|مود|theme) (.+)", text)
+    m = re.fullmatch(r"(?:(\w+) )?(?:ال)?(?:ثيم|مود|theme) (?:(?:ال|لل)?(?:اضاءه|بي سي) )?(?:الي )?(.+)", text)
     if not m or (m.group(1) and m.group(1) not in _SET | {"افتح", "حط"}):
         return None
     want = m.group(2)
@@ -172,8 +233,10 @@ def _move(text: str, index) -> ToolCall | None:
         or re.fullmatch(_MOVE + r" (.+?) (?:to|on) (.+?) (?:screen|monitor)", text)
     if not m:
         m = re.fullmatch(r"(?:انقله|انقلها|حطه|حطها|وده|ودها|خله|خلها)() (?:(?:الي|علي|في|ل) )?(?:لل|ال|ل)?شاشه (?:رقم )?(.+)", text)
-        if not m:
-            return None
+        if not m:   # "ابي ديسكورد في الشاشة الثانية": no verb, but then the app must be a real one
+            m = re.fullmatch(r"(.+?) (?:في|علي) (?:ال)?شاشه (?:رقم )?(.+)", text)
+            if not m or not _installed(m.group(1), index):
+                return None
     want = " ".join(_bare(w) for w in m.group(2).split())
     screen = next((k for k, names in _SCREEN.items()
                    if want in {" ".join(_bare(w) for w in n.split()) for n in names.split("|")}), None)
@@ -190,6 +253,7 @@ def _installed(name: str, index) -> str | None:
     """The app's name when it is exactly one that is installed."""
     if index is None or not index.ready.is_set():
         return None
+    name = re.sub(r"^ال(?=[a-z])", "", name)
     hits = index.search(_APPS.get(_bare(name), name), limit=1)
     return hits[0].entry.name if hits and hits[0].score >= 101 else None
 
@@ -200,6 +264,68 @@ def _launch(text: str, index) -> ToolCall | None:
     return ToolCall(None, "launch_app", {"name": name}) if name else None
 
 
+def _close(text: str, index) -> ToolCall | None:
+    m = re.fullmatch(r"(?:سكر|سكري|قفل|اقفل|قفلوا|اغلق|كفل|طف|طفي|اطفي|close) (.+)", text)
+    name = _installed(m.group(1), index) if m else None
+    return ToolCall(None, "close_app", {"app": name}) if name else None
+
+
+def _window(text: str, index) -> ToolCall | None:
+    m = re.fullmatch(r"(كبر|صغر|نزل|maximize|minimize) (.+)", text)
+    if not m or m.group(1) == "نزل":
+        return None
+    act = "maximize" if m.group(1) in ("كبر", "maximize") else "minimize"
+    if " ".join(_bare(w) for w in m.group(2).split()) in _THIS:
+        return ToolCall(None, "window_action", {"action": act})
+    app = _installed(m.group(2), index)
+    return ToolCall(None, "window_action", {"app": app, "action": act}) if app else None
+
+
+def _youtube(text: str) -> ToolCall | None:
+    m = re.fullmatch(r"(?:شغل|شغلي|حط|افتح|play) (.+?) (?:في|علي|من|ب|on) ?(?:ال)?(?:يوتيوب|youtube)", text)
+    if not m or "قناه" in m.group(1) or "قناته" in m.group(1) or m.group(1) in {"اغنيه", "مقطع", "فيديو", "شي", "اي شي", "الصوت"}:
+        return None
+    return ToolCall(None, "play_youtube", {"query": m.group(1)})
+
+
+def _discord_with_name(text: str, raw: str, index) -> ToolCall | None:
+    """Joining a room by name, or sharing one app."""
+    m = re.fullmatch(r"(?:ادخل|دخلني|ادخلني|خش|join) (?:ال)?(?:روم|قناه|room) (?:(?:ال)?(?:ديسكورد|دسكورد|discord) )?(.+)", text)
+    if m:
+        words = m.group(1).split()
+        if len(words) > 2 or any(w.startswith("و") and len(w) > 3 for w in words):
+            return None                       # maybe a second request
+        said = re.sub(r"[.,،!؛;:]+", " ", raw).split()[-len(words):]   # the name exactly as said
+        return ToolCall(None, "discord_join_voice", {"channel": " ".join(said)})
+    m = re.fullmatch(r"(?:شارك|شير|share) (.+)", text)
+    app = _installed(m.group(1), index) if m else None
+    return ToolCall(None, "discord_share_screen", {"target": app}) if app else None
+
+
+def _sound(text: str) -> str:
+    return re.sub(r"(.)\1+", r"\1", " ".join(_bare(w) for w in text.split()).translate(_SOUND))
+
+
+_SAID_SOUND = [(_sound(_fold(p)), name, args) for p, name, args in _SAID]
+
+
+def _sounds_like(text: str) -> ToolCall | None:
+    """A misheard plain command: nearly the same sound as one command, and clearly not another."""
+    words = text.split()
+    if len(text) < 7 or not 2 <= len(words) <= 4 or _NO_GUESS & set(words):
+        return None
+    s = _sound(text)
+    best: dict[str, tuple] = {}
+    for phrase, name, args in _SAID_SOUND:
+        score, key = fuzz.ratio(s, phrase), f"{name}{args}"
+        if score > best.get(key, (0,))[0]:
+            best[key] = (score, name, args)
+    top = sorted(best.values(), key=lambda x: -x[0])[:2]
+    if top[0][0] < _SOUND_MIN or top[0][0] - top[1][0] < _SOUND_MARGIN:
+        return None
+    return ToolCall(None, top[0][1], dict(top[0][2]))
+
+
 def understand(text: str, index=None, custom_themes: dict | None = None) -> ToolCall | None:
     """One certain tool call for a simple command, or None (ask the AI)."""
     if "?" in text or "؟" in text:
@@ -207,13 +333,26 @@ def understand(text: str, index=None, custom_themes: dict | None = None) -> Tool
     t = _fold(text)
     if not t or len(t) > 80:
         return None
+    t = re.sub(r"\bال (?=[a-z])", "", t)               # "الـ Discord"
+    t = re.sub(r"\b(ال)?بيسي\b", r"\1بي سي", t)
+    t = re.sub(r"^طف في ", "طفي ", t)                  # how "طفي" is often heard
+    t = re.sub(r" (عني|عنا)\b", "", t)
     t = re.sub(r"(ال)?ار جي بي|آر جي بي", "اضاءه", t)
     t = re.sub(r"(ال)?(اضاءه|الوان|لون|انوار) (حقت |حق )?(ال)?(بي سي|جهاز|كمبيوتر)", "اضاءه", t)
     words = [w for w in t.split() if w not in _FILLER]
     t = " ".join(words)
     if not words:
         return None
-    for rx, name, args in _WHOLE_RE:
-        if rx.fullmatch(t):
-            return ToolCall(None, name, dict(args))
-    return _volume(t) or _theme(t, custom_themes or {}) or _lighting(words) or _move(t, index) or _launch(t, index)
+    # "... في الديسكورد": the rest must then be a Discord command
+    short = re.sub(r" (?:(?:في|من|علي|حق|on|in) )?(?:ال)?(?:ديسكورد|دسكورد|discord)$", "", t)
+    for sentence in dict.fromkeys((t, short)):
+        for rx, name, args in _WHOLE_RE:
+            if rx.fullmatch(sentence) and (sentence == t or name.startswith("discord")):
+                return ToolCall(None, name, dict(args))
+    call = (_volume(t, index) or _theme(t, custom_themes or {}) or _lighting(words) or _move(t, index)
+            or _discord_with_name(t, text, index) or _youtube(t) or _window(t, index) or _close(t, index)
+            or _launch(t, index))
+    if call:
+        return call
+    guess = _sounds_like(short)
+    return guess if guess and (short == t or guess.name.startswith("discord")) else None

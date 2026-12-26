@@ -20,7 +20,7 @@ ComboBox {
     onActivated: (i) => picked(options[i].value)
 
     contentItem: Text {
-        leftPadding: 14; rightPadding: 30
+        leftPadding: c.mirrored ? 34 : 14; rightPadding: c.mirrored ? 14 : 34
         text: c.displayText
         font.family: Theme.fontFor(c.displayText)
         font.pixelSize: 14
@@ -28,10 +28,10 @@ ComboBox {
         verticalAlignment: Text.AlignVCenter
         elide: Text.ElideRight
     }
-    indicator: Text {
+    indicator: Icon {
         x: c.mirrored ? 12 : c.width - width - 12
         anchors.verticalCenter: parent.verticalCenter
-        text: "▾"; color: Theme.muted; font.pixelSize: 14
+        path: "M6 9 L12 15 L18 9"; size: 16; color: Theme.muted
     }
     background: Rectangle {
         radius: 12
@@ -50,7 +50,7 @@ ComboBox {
             color: Theme.text
             elide: Text.ElideRight
         }
-        background: Rectangle { color: highlighted ? "#1F1A33" : Theme.surface2 }
+        background: Rectangle { color: highlighted ? Theme.hover : Theme.surface2 }
     }
     popup.background: Rectangle { color: Theme.surface2; border.color: Theme.border2; radius: 10 }
 }

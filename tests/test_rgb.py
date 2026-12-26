@@ -1,4 +1,5 @@
 import json
+import threading
 import time
 
 from astro_ai.core.tools import ToolContext, ToolRegistry
@@ -338,3 +339,81 @@ def test_empty_argb_header_gets_a_length(monkeypatch):
         assert not e._size_empty_headers([c])          # once only: a header the user left at 0 stays
     finally:
         e.stop()
+
+
+# ------------------------------------------------------- kinds of fans --
+def test_ready_themes_fit_every_kind_of_fan():
+    from astro_ai.rgb.colors import THEMES
+    from astro_ai.rgb.engine import states_from_theme
+    for name, th in THEMES.items():
+        st = states_from_theme(th)["fans"]
+        for kind, dark in (("inner", 1), ("outer", 0)):
+            lit = hub_channel(st, 1 - dark, 3, kind)
+            off = hub_channel(st, dark, 3, kind)
+            assert not any(off[1]) and off[0] == 0x01, name       # the ring these fans do not have
+            assert lit[0] != 0x01 or any(lit[1]), name
+        # a two-colour theme keeps both colours, from fan to fan
+        if th["effect"] == "static" and len(th["colors"]) == 2:
+            data = hub_channel(st, 0, 3, "inner")[1]
+            assert _rgb_at(data, 0) != _rgb_at(data, 16), name
+
+
+def test_voice_colours_follow_the_kind_of_fans(monkeypatch):
+    from astro_ai.core.tools import ToolContext, ToolRegistry
+    from astro_ai.rgb.tools import register_rgb_tools
+    e, _ = _engine(monkeypatch)
+    try:
+        reg = ToolRegistry()
+        register_rgb_tools(reg, e, _Store())
+        ctx = ToolContext(None, threading.Event())
+        light, single = reg.get("rgb_set_lighting").handler, reg.get("rgb_set_fans").handler
+        e.set_fan_type("inner")
+        assert light({"colors": ["red"], "target": "fans"}, ctx).ok
+        assert _rgb_at(e.hub.last(0)[2], 0) == (255, 0, 0) and not any(e.hub.last(1)[2])
+        assert not light({"outer_colors": ["blue"], "target": "fans"}, ctx).ok      # no such ring: say so
+        assert not single({"outer": "blue"}, ctx).ok
+        e.set_fan_type("outer")
+        assert light({"colors": ["green"], "target": "fans"}, ctx).ok
+        assert _rgb_at(e.hub.last(1)[2], 0) == (0, 255, 0) and not any(e.hub.last(0)[2])
+        assert single({"fans": [2], "color": "red"}, ctx).ok
+        assert _rgb_at(e.hub.last(1)[2], 16) == (255, 0, 0)
+    finally:
+        e.stop()
+
+
+class _Store(dict):
+    def set(self, k, v):
+        self[k] = v
+
+
+class _NoHub(FakeHub):
+    def open(self):
+        return False
+
+
+def test_fans_of_other_makers(monkeypatch):
+    monkeypatch.setattr(eng, "_port_open", lambda port: False)
+    e = LightingEngine(client_factory=FakeClient, hub_factory=_NoHub, fan_type="outer")
+    cooler = eng.Device(1, "Corsair Commander Core", "other", 4, "c", [4], [], "cooler", ["Channel 1"])
+    board = eng.Device(2, "Motherboard", "other", 4, "b", [4], [], "motherboard", ["Header"])
+    e._orgb_devices = [cooler, board]
+    e._rebuild()
+    assert cooler.kind == "fans" and board.kind == "other" and not e.has_hub
+    e.set(fans=LightState([(255, 0, 0)], "flashing"))
+    assert e.fans.effect == "flashing"                       # not a Lian Li effect, but theirs
+    e.set(fans=LightState([(255, 0, 0)], "static", outer=[(0, 0, 255)]))
+    assert e._plan(cooler)[1][0] == (255, 0, 0) and e._plan(cooler)[1][-1] == (0, 0, 255)
+    e.set_fan_device(board.key, True)
+    e.set_fan_device(cooler.key, False)
+    assert board.kind == "fans" and cooler.kind == "other"
+    e.set_fan_type("none")
+    assert not e.has("fans")
+
+
+def test_named_ring_zones(monkeypatch):
+    e = LightingEngine(client_factory=FakeClient, hub_factory=_NoHub, fan_type="dual")
+    d = eng.Device(1, "Fan hub", "other", 4, "c", [2, 2], [], "cooler", ["Fan 1 Inner", "Fan 1 Outer"])
+    e._orgb_devices = [d]
+    e._rebuild()
+    e.set(fans=LightState([(255, 0, 0)], "static", outer=[(0, 0, 255)]))
+    assert e._plan(d)[1] == [(255, 0, 0)] * 2 + [(0, 0, 255)] * 2

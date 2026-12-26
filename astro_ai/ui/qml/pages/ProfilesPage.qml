@@ -3,7 +3,7 @@ import QtQuick.Controls.Basic
 import QtQuick.Layouts
 import "../components"
 
-// Lighting: themes; the Lian Li fans, the RAM and every other device, each with its own look.
+// Lighting: themes; the fans, the RAM and every other device, each with its own look.
 Item {
     id: page
     readonly property var t: backend.t
@@ -17,18 +17,25 @@ Item {
     readonly property var sticks: rgb.sticks || []
     readonly property var otherSt: rgb.other || {}
     readonly property var others: (rgb.devices || []).filter(d => d.kind === "other")
-    readonly property var tabs: rgb.restricted ? ["fans", "ram"] : ["fans", "ram", "other"]
+    readonly property var tabs: (rgb.fanType === "none" ? [] : ["fans"]).concat(rgb.restricted ? ["ram"] : ["ram", "other"])
+    readonly property bool hub: rgb.hub === true            // Lian Li hub: ring effects, single fans
+    readonly property string fanKind: rgb.fanKind || "dual"   // dual | inner | outer | none
+    readonly property bool dual: fanKind === "dual"
+    readonly property var fanDevices: (rgb.devices || []).filter(d => d.kind === "fans" && !d.hub)
+    onFanKindChanged: { if (target === "fans") { slotIdx = 0; slotRing = fanKind === "outer" ? "outer" : "inner" }
+                        if (fanKind === "none" && target === "fans") pickTarget("ram") }
+    readonly property string firstRing: fanKind === "outer" ? "outer" : "inner"
     // which part the controls change: fans | ram | other. Starts on something this PC has.
     property string target: "fans"
     property bool chosen: false
     onRgbChanged: if (!chosen && ready) {
         var has = k => (rgb.devices || []).some(d => d.kind === k)
-        pickTarget(has("fans") ? "fans" : has("ram") ? "ram" : has("other") ? "other" : "fans")
+        pickTarget(has("fans") && rgb.fanType !== "none" ? "fans" : has("ram") ? "ram" : has("other") ? "other" : tabs[0])
     }
-    function pickTarget(k) { if (target !== k) { target = k; slotIdx = 0; slotRing = k === "fans" ? "inner" : k } }
+    function pickTarget(k) { if (target !== k) { target = k; slotIdx = 0; slotRing = k === "fans" ? firstRing : k } }
     readonly property bool needsSetup: !rgb.engine && !rgb.restricted
     readonly property var zst: target === "ram" ? ramSt : target === "other" ? otherSt : st
-    readonly property var fxList: (target === "ram" ? cat.ramFx : target === "other" ? cat.otherFx : cat.fanFx) || []
+    readonly property var fxList: (target === "ram" ? cat.ramFx : target === "other" || !hub ? cat.otherFx : cat.fanFx) || []
     readonly property color slotColor: {
         var c = slotRing === "inner" || slotRing === "outer" ? (rgb.rings || {})[slotRing] : zst.colors
         return c && c.length ? c[slotIdx % c.length] : "#ffffff"
@@ -51,6 +58,7 @@ Item {
     }
 
     onVisibleChanged: if (visible) backend.refreshRgb()
+    FanTypeDialog { id: fanAsk }
     Timer { interval: 3000; repeat: true; running: page.visible && !page.ready; onTriggered: backend.refreshRgb() }
 
     RowLayout {
@@ -65,7 +73,7 @@ Item {
             // ------------------------------------------------------------ themes
             Card {
                 Layout.fillWidth: true
-                Layout.preferredHeight: 250
+                Layout.preferredHeight: page.height < 640 ? 196 : 250
                 ColumnLayout {
                     anchors.fill: parent
                     spacing: 10
@@ -74,7 +82,7 @@ Item {
                         Layout.fillWidth: true
                         text: page.t["prof.hint"]
                         color: Theme.muted; wrapMode: Text.WordWrap
-                        font.family: Theme.bodyFont; font.pixelSize: 12; lineHeight: 1.25
+                        font.family: Theme.bodyFont; font.pixelSize: 13; lineHeight: 1.25
                     }
                     GridView {
                         id: grid
@@ -92,7 +100,7 @@ Item {
                                 anchors.fill: parent; anchors.margins: 5
                                 radius: 12
                                 readonly property bool current: page.rgb.current === modelData.key
-                                color: hover.hovered ? "#1A1A2A" : Theme.surface2
+                                color: hover.hovered ? Theme.hover : Theme.surface2
                                 border.width: current ? 2 : 1
                                 border.color: current ? Theme.purple : (hover.hovered ? Theme.border2 : Theme.border)
                                 HoverHandler { id: hover; cursorShape: Qt.PointingHandCursor }
@@ -100,15 +108,18 @@ Item {
                                 ColumnLayout {
                                     anchors.fill: parent; anchors.margins: 10
                                     spacing: 6
-                                    Row {
+                                    Row {     // the theme's colours, as one lit strip
+                                        id: strip
+                                        Layout.fillWidth: true
+                                        Layout.preferredHeight: 14
                                         spacing: 3
                                         Repeater {
                                             model: modelData.colors.slice(0, 6)
                                             Rectangle {
                                                 required property var modelData
-                                                width: 16; height: 16; radius: 8
+                                                width: (strip.width - 3 * (strip.children.length - 2)) / Math.max(1, strip.children.length - 1)
+                                                height: 14; radius: 7
                                                 color: modelData
-                                                border.color: "#33ffffff"; border.width: 1
                                             }
                                         }
                                     }
@@ -124,7 +135,7 @@ Item {
                                             visible: modelData.custom
                                             text: "✕"
                                             color: delHover.hovered ? Theme.red : Theme.dim
-                                            font.pixelSize: 12
+                                            font.pixelSize: 13
                                             HoverHandler { id: delHover; cursorShape: Qt.PointingHandCursor }
                                             TapHandler { onTapped: backend.deleteLightTheme(modelData.key) }
                                             ToolTip.visible: delHover.hovered
@@ -145,39 +156,43 @@ Item {
                 Layout.fillHeight: true
                 // fans shrink to fit the card, whatever the window size and however many there are
                 readonly property int ports: Math.max(1, Math.ceil(page.fans.length / page.perPort))
-                readonly property real fanSize: Math.max(26, Math.min(62,
+                readonly property real fanSize: Math.max(26, Math.min(76,
                     ((width - 40 - (ports - 1) * 16) / ports - (page.perPort - 1) * 6) / page.perPort))
-                ColumnLayout {
+                Flickable {      // scrolls when the window is too short for everything
+                    id: fanScroll
                     anchors.fill: parent
+                    clip: true
+                    boundsBehavior: Flickable.StopAtBounds
+                    contentHeight: Math.max(height, fanCol.implicitHeight)
+                    ScrollBar.vertical: ScrollBar { visible: fanScroll.contentHeight > fanScroll.height + 1 }
+                ColumnLayout {
+                    id: fanCol
+                    width: fanScroll.width; height: fanScroll.contentHeight
                     spacing: 12
-                    RowLayout {
+                    Flow {
                         Layout.fillWidth: true
                         spacing: 8
-                        Repeater {
-                            model: page.tabs
-                            NButton {
-                                required property var modelData
-                                text: page.t[{ fans: "prof.fans", ram: "prof.ram_tab", other: "prof.other_tab" }[modelData]]
-                                primary: page.target === modelData
-                                onClicked: { page.chosen = true; page.pickTarget(modelData) }
-                            }
+                        Segmented {
+                            options: page.tabs.map(k => ({ value: k, label: page.t[{ fans: "prof.fans", ram: "prof.ram_tab", other: "prof.other_tab" }[k]] }))
+                            current: page.target
+                            onPicked: (v) => { page.chosen = true; page.pickTarget(v) }
                         }
-                        Item { Layout.fillWidth: true }
-                        NButton { visible: page.target === "fans"; text: page.t["prof.all"]; enabled: page.fans.length > 0
+                        NButton { visible: page.target === "fans" || page.rgb.fanType === "none"; text: page.t["fan.change"]; onClicked: fanAsk.open() }
+                        NButton { visible: page.target === "fans" && page.hub; text: page.t["prof.all"]; enabled: page.fans.length > 0
                                   onClicked: page.selected = page.fans.map((f, i) => i) }
-                        NButton { visible: page.target === "fans"; text: page.t["prof.none"]; enabled: page.selected.length > 0
+                        NButton { visible: page.target === "fans" && page.hub; text: page.t["prof.none"]; enabled: page.selected.length > 0
                                   onClicked: page.selected = [] }
                     }
                     Text {
                         Layout.fillWidth: true
                         text: page.target === "other" ? (page.others.length ? page.t["prof.other_hint"] : page.t["prof.no_other"])
                               : page.target === "ram" ? (page.sticks.length ? page.t["prof.ram_hint"] : page.t["prof.no_ram"])
-                              : (page.fans.length ? page.t["prof.fans_hint"] : page.t["prof.no_fans"])
+                              : (page.fans.length ? page.t[!page.hub ? "fan.hint_other" : page.dual ? "prof.fans_hint" : "fan.hint_single"] : page.t["prof.no_fans"])
                         color: Theme.muted; wrapMode: Text.WordWrap
-                        font.family: Theme.bodyFont; font.pixelSize: 12
+                        font.family: Theme.bodyFont; font.pixelSize: 13
                     }
 
-                    // 4 ports x 3 fans: outer ring = border, inner ring = centre
+                    // Lian Li hub: 4 ports x 3 fans; other makers: a picture of three
                     RowLayout {
                         Layout.fillWidth: true
                         Layout.alignment: Qt.AlignHCenter
@@ -191,8 +206,9 @@ Item {
                                 spacing: 8
                                 Text {
                                     Layout.alignment: Qt.AlignHCenter
+                                    visible: page.hub
                                     text: page.t["prof.port"] + " " + (portCol.index + 1)
-                                    color: Theme.dim; font.pixelSize: 11; font.family: Theme.bodyFont
+                                    color: Theme.dim; font.pixelSize: 12; font.family: Theme.bodyFont
                                 }
                                 Row {
                                     spacing: 6
@@ -205,19 +221,12 @@ Item {
                                             readonly property var fan: page.fans[fanIdx] || { inner: "#000000", outer: "#000000" }
                                             readonly property bool picked: page.selected.indexOf(fanIdx) >= 0
                                             width: picture.fanSize; height: width + 20
-                                            Rectangle {
+                                            FanPicture {
                                                 id: outerRing
-                                                width: fanItem.width - 4; height: width; radius: width / 2
+                                                width: fanItem.width - 4
                                                 anchors.horizontalCenter: parent.horizontalCenter
-                                                color: "#0C0C14"
-                                                border.width: Math.max(4, width * 0.12)
-                                                border.color: fanItem.fan.outer
-                                                Rectangle {
-                                                    anchors.centerIn: parent
-                                                    width: parent.width * 0.52; height: width; radius: width / 2
-                                                    color: fanItem.fan.inner
-                                                    border.color: "#33ffffff"; border.width: 1
-                                                }
+                                                kind: page.fanKind
+                                                inner: fanItem.fan.inner; outer: fanItem.fan.outer
                                                 Rectangle {   // selection halo
                                                     anchors.centerIn: parent
                                                     width: parent.width + 6; height: width; radius: width / 2
@@ -229,12 +238,13 @@ Item {
                                             Text {
                                                 anchors.top: outerRing.bottom; anchors.topMargin: 4
                                                 anchors.horizontalCenter: parent.horizontalCenter
+                                                visible: page.hub
                                                 text: fanItem.fanIdx + 1
                                                 color: fanItem.picked ? Theme.purpleSoft : Theme.dim
-                                                font.pixelSize: 11; font.family: Theme.latinHead
+                                                font.pixelSize: 12; font.family: Theme.latinHead
                                             }
-                                            HoverHandler { cursorShape: Qt.PointingHandCursor }
-                                            TapHandler { onTapped: page.toggle(fanItem.fanIdx) }
+                                            HoverHandler { enabled: page.hub; cursorShape: Qt.PointingHandCursor }
+                                            TapHandler { enabled: page.hub; onTapped: page.toggle(fanItem.fanIdx) }
                                         }
                                     }
                                 }
@@ -246,7 +256,7 @@ Item {
                     RowLayout {
                         Layout.fillWidth: true
                         spacing: 8
-                        visible: page.target === "fans" && page.fans.length > 0
+                        visible: page.target === "fans" && page.hub && page.dual
                         Repeater {
                             model: ["inner", "outer", "both"]
                             NButton {
@@ -260,7 +270,7 @@ Item {
                     Flow {
                         Layout.fillWidth: true
                         spacing: 8
-                        visible: page.target === "fans" && page.fans.length > 0
+                        visible: page.target === "fans" && page.hub
                         Repeater {
                             model: page.cat.palette || []
                             Rectangle {
@@ -281,6 +291,23 @@ Item {
                             active: page.ready
                             value: page.selected.length ? page.fans[page.selected[0]][page.ring === "outer" ? "outer" : "inner"] : "#ffffff"
                             onPicked: (hex) => backend.setFanColor(page.selected, page.ring, hex)
+                        }
+                    }
+
+                    // other makers: which devices light the fans
+                    Repeater {
+                        model: page.target === "fans" ? page.fanDevices : []
+                        RowLayout {
+                            required property var modelData
+                            Layout.fillWidth: true
+                            spacing: 12
+                            Text { text: page.t["kind." + modelData.what] || page.t["kind.light"]; color: Theme.text
+                                   font.family: Theme.bodyFont; font.pixelSize: 14 }
+                            Text { Layout.fillWidth: true; text: modelData.name; color: Theme.dim; elide: Text.ElideRight
+                                   font.family: Theme.latinHead; font.pixelSize: 13 }
+                            NButton { implicitHeight: 30; font.pixelSize: 13; text: page.t["fan.is_not"]
+                                      onClicked: backend.setFanDevice(modelData.key, false) }
+                            NSwitch { checked: modelData.enabled === true; onToggled: backend.setDeviceEnabled(modelData.key, checked) }
                         }
                     }
 
@@ -318,7 +345,7 @@ Item {
                                 Text {
                                     Layout.alignment: Qt.AlignHCenter
                                     text: page.t["prof.stick"] + " " + (stick.index + 1)
-                                    color: Theme.dim; font.pixelSize: 11; font.family: Theme.bodyFont
+                                    color: Theme.dim; font.pixelSize: 12; font.family: Theme.bodyFont
                                 }
                             }
                         }
@@ -347,15 +374,19 @@ Item {
                                 Text { text: page.t["kind." + dev.d.what] || page.t["kind.light"]; color: Theme.text
                                        font.family: Theme.bodyFont; font.pixelSize: 14 }
                                 Text { Layout.fillWidth: true; text: dev.d.name || ""; color: Theme.dim; elide: Text.ElideRight
-                                       font.family: Theme.latinHead; font.pixelSize: 12 }
+                                       font.family: Theme.latinHead; font.pixelSize: 13 }
+                                NButton { implicitHeight: 30; font.pixelSize: 13; text: page.t["fan.is"]
+                                          visible: !page.hub && page.rgb.fanType !== "none"
+                                                   && ["motherboard", "cooler", "strip", "case", "light"].indexOf(dev.d.what) >= 0
+                                          onClicked: backend.setFanDevice(dev.d.key, true) }
                                 NSwitch { checked: dev.d.enabled === true; onToggled: backend.setDeviceEnabled(dev.d.key, checked) }
                             }
                         }
                     }
                     RowLayout {
-                        visible: page.target === "fans" && page.fans.length > 0 && !page.rgb.restricted
+                        visible: page.target === "fans" && page.hub && !page.rgb.restricted
                         spacing: 6
-                        Text { text: page.t["prof.per_port"]; color: Theme.muted; font.family: Theme.bodyFont; font.pixelSize: 12 }
+                        Text { text: page.t["prof.per_port"]; color: Theme.muted; font.family: Theme.bodyFont; font.pixelSize: 13 }
                         Repeater {
                             model: 4
                             NButton {
@@ -368,6 +399,7 @@ Item {
                         }
                     }
                     Item { Layout.fillHeight: true; visible: !(page.target === "other" && page.others.length > 0) }
+                }
                 }
             }
         }
@@ -398,7 +430,7 @@ Item {
                             Text { text: page.t["prof.setup_title"]; color: Theme.text; font.family: Theme.bodyFont
                                    font.pixelSize: 15; font.weight: Font.Medium }
                             Text { Layout.fillWidth: true; text: page.t["prof.setup_text"]; color: Theme.muted; wrapMode: Text.WordWrap
-                                   font.family: Theme.bodyFont; font.pixelSize: 12; lineHeight: 1.3 }
+                                   font.family: Theme.bodyFont; font.pixelSize: 13; lineHeight: 1.3 }
                             NButton { Layout.fillWidth: true; primary: true; text: page.t["prof.setup_go"]
                                       enabled: backend.lightingSetup !== "running"; onClicked: backend.setupLighting() }
                         }
@@ -407,7 +439,7 @@ Item {
                         Layout.fillWidth: true
                         visible: backend.lightingSetup.length > 0 && !(backend.lightingSetup === "ok" && page.ready)
                         text: page.t["prof.setup_" + backend.lightingSetup] || ""
-                        color: Theme.amber; wrapMode: Text.WordWrap; font.family: Theme.bodyFont; font.pixelSize: 12
+                        color: Theme.amber; wrapMode: Text.WordWrap; font.family: Theme.bodyFont; font.pixelSize: 13
                     }
                     RowLayout {
                         Layout.fillWidth: true
@@ -425,7 +457,7 @@ Item {
                                     color: page.ready ? Theme.green : Theme.amber }
                         Text {
                             text: page.ready ? page.t["prof.status.ready"] : page.t["prof.status.other"]
-                            color: Theme.muted; font.pixelSize: 12; font.family: Theme.bodyFont
+                            color: Theme.muted; font.pixelSize: 13; font.family: Theme.bodyFont
                         }
                     }
 
@@ -439,7 +471,7 @@ Item {
                                 required property var modelData
                                 implicitHeight: 32
                                 leftPadding: 10; rightPadding: 10
-                                font.pixelSize: 12
+                                font.pixelSize: 13
                                 text: page.t["prof.fx." + modelData.key] || modelData.key
                                 primary: page.zst.effect === modelData.key
                                 enabled: page.ready && (modelData.key !== "custom" || page.fans.length > 0)
@@ -456,10 +488,10 @@ Item {
                         visible: page.fx.n === 0 || page.zst.effect === "custom"
                         text: page.zst.effect === "custom" ? page.t["prof.custom_hint"] : page.t["prof.own_colours"]
                         color: Theme.dim; wrapMode: Text.WordWrap
-                        font.family: Theme.bodyFont; font.pixelSize: 12
+                        font.family: Theme.bodyFont; font.pixelSize: 13
                     }
                     Repeater {
-                        model: page.fx.n === 0 || page.zst.effect === "custom" ? [] : (page.target === "fans" ? ["inner", "outer"] : [page.target])
+                        model: page.fx.n === 0 || page.zst.effect === "custom" ? [] : (page.target !== "fans" ? [page.target] : page.dual ? ["inner", "outer"] : [page.firstRing])
                         ColumnLayout {
                             id: slotRow
                             required property var modelData
@@ -469,8 +501,8 @@ Item {
                             Layout.fillWidth: true
                             spacing: 6
                             Text {
-                                text: page.t["prof.colours_" + slotRow.modelData]
-                                color: Theme.muted; font.family: Theme.bodyFont; font.pixelSize: 12
+                                text: page.t["prof.colours_" + (page.target === "fans" && !page.dual ? "fans" : slotRow.modelData)]
+                                color: Theme.muted; font.family: Theme.bodyFont; font.pixelSize: 13
                             }
                             Row {
                                 spacing: 8
@@ -532,7 +564,7 @@ Item {
                         }
                     }
 
-                    Text { text: page.t["prof.brightness"] + " · " + (page.zst.brightness || 0) + "%"
+                    Text { text: page.t["prof.brightness"] + "  " + (page.zst.brightness || 0) + "%"
                            color: Theme.text; font.family: Theme.bodyFont; font.pixelSize: 13 }
                     Slider {
                         Layout.fillWidth: true
@@ -542,7 +574,7 @@ Item {
                         onMoved: backend.setZoneBrightness(page.target, Math.round(value))
                     }
                     Text { visible: page.moving
-                           text: page.t["prof.speed"] + " · " + (page.zst.speed || 0)
+                           text: page.t["prof.speed"] + "  " + (page.zst.speed || 0)
                            color: Theme.text; font.family: Theme.bodyFont; font.pixelSize: 13 }
                     Slider {
                         visible: page.moving
@@ -567,7 +599,7 @@ Item {
                         Layout.fillWidth: true
                         text: page.t["prof.save_hint"]
                         color: Theme.dim; wrapMode: Text.WordWrap
-                        font.family: Theme.bodyFont; font.pixelSize: 12
+                        font.family: Theme.bodyFont; font.pixelSize: 13
                     }
                     RowLayout {
                         Layout.fillWidth: true
@@ -601,7 +633,7 @@ Item {
                                 text: (page.t["kind." + modelData.what] || page.t["kind.light"]) + (modelData.kind === "fans" ? " (" + modelData.fans + ")" : "")
                                 color: Theme.text; font.family: Theme.bodyFont; font.pixelSize: 13
                             }
-                            Text { text: modelData.name; color: Theme.dim; font.pixelSize: 10; font.family: Theme.latinHead
+                            Text { text: modelData.name; color: Theme.dim; font.pixelSize: 12; font.family: Theme.latinHead
                                    elide: Text.ElideRight; Layout.maximumWidth: 170 }
                         }
                     }
@@ -611,7 +643,7 @@ Item {
                         visible: page.rgb.restricted === true
                         text: page.t["prof.lianli"]
                         color: Theme.dim; wrapMode: Text.WordWrap
-                        font.family: Theme.bodyFont; font.pixelSize: 12; lineHeight: 1.3
+                        font.family: Theme.bodyFont; font.pixelSize: 13; lineHeight: 1.3
                     }
                 }
             }

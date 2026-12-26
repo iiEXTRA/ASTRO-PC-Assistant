@@ -80,7 +80,7 @@ DEFAULTS: dict[str, object] = {
     "tts.rate": "+0%",
     # --- AI brain ---
     "ai.provider": "gemini",
-    "ai.model": "gemini-3.1-flash-lite",   # ~1 s per answer (measured 2026-12-05)
+    "ai.model": "gemini-3.5-flash-lite",   # 0.65-1.1 s per answer; 3.1: 0.8-3.6 s (measured 2026-12-26)
     "ai.max_steps": 6,                # tool-call rounds per command
     "ai.quick_replies": True,         # successful actions answer "تم" without a 2nd AI round
     "ai.history_turns": 6,            # previous exchanges kept for context
@@ -93,6 +93,8 @@ DEFAULTS: dict[str, object] = {
     "rgb.restricted": False,          # True: only the RAM and the Lian Li hub, never the motherboard
     "rgb.disabled": [],               # devices the user switched off in ASTRO
     "rgb.fans_per_port": 3,           # Lian Li SL Infinity hub
+    "rgb.fan_type": "",               # dual | inner | outer | none; "" = ask (first run or after the update)
+    "rgb.fan_devices": {},            # device -> True/False: the user said it is / is not the case fans
     # --- Updates ---
     "update.check": True,             # look for a new version on GitHub once a day
 }

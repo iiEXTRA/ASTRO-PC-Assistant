@@ -6,7 +6,7 @@ import logging.handlers
 import os
 import sys
 
-from .config import APP_NAME, APP_VERSION, PACKAGE_DIR, data_dir
+from .config import APP_NAME, APP_VERSION, DEFAULTS, PACKAGE_DIR, data_dir
 
 QML_DIR = PACKAGE_DIR / "ui" / "qml"
 ASSETS = PACKAGE_DIR / "ui" / "assets"
@@ -60,6 +60,42 @@ def _load_fonts() -> dict[str, str]:
     }
 
 
+def attach_overlay(app, overlay) -> None:
+    """Keep the voice capsule in sight each time it appears, whatever happened to the screens meanwhile."""
+    from PySide6.QtCore import QTimer
+
+    from .system.win import keep_on_top, make_no_activate
+
+    # Overlay must never take focus away from the game/app in front.
+    make_no_activate(int(overlay.winId()))  # winId() creates the native window
+
+    def place_overlay() -> None:
+        """Top centre of the main screen, wherever that is now (screens come, go and change size)."""
+        screen = app.primaryScreen()
+        if screen is None:
+            return
+        area = screen.availableGeometry()
+        overlay.setScreen(screen)
+        overlay.setPosition(area.x() + (area.width() - overlay.width()) // 2, area.y() + 24)
+
+    def overlay_shown(visible: bool) -> None:
+        if not visible:
+            return
+        place_overlay()
+        QTimer.singleShot(30, lift)          # Windows shows it only after this signal
+
+    def lift() -> None:
+        if not overlay.isVisible():
+            return
+        hwnd = int(overlay.winId())
+        make_no_activate(hwnd)
+        logging.getLogger("astro").info("overlay shown: %s at %d,%d", "on screen" if keep_on_top(hwnd) else "NOT on screen",
+                 overlay.x(), overlay.y())
+
+    place_overlay()
+    overlay.visibleChanged.connect(overlay_shown)
+
+
 def main() -> int:
     _setup_logging()
     log = logging.getLogger("astro")
@@ -84,7 +120,6 @@ def main() -> int:
     from .rgb.engine import LightingEngine
     from .rgb.tools import register_rgb_tools
     from .system.tools import register_system_tools
-    from .system.win import make_no_activate
     from .ui.bridge import Backend
 
     os.environ.setdefault("QT_QUICK_CONTROLS_STYLE", "Basic")  # fully restylable controls
@@ -108,10 +143,8 @@ def main() -> int:
         return 0
 
     storage = Storage()
-    if storage.get("ai.model") in ("gemini-flash-latest", "gemini-3.6-flash"):  # retired alias / old default
-        storage.set("ai.model", "gemini-3.1-flash-lite")   # the fastest that understood every command
-    if storage.get("hotkey.combo") == "Ctrl+Space":  # user moved the shortcut (2026-12-05)
-        storage.set("hotkey.combo", "Ctrl+Shift+Backspace")
+    if storage.get("ai.model") in ("gemini-flash-latest", "gemini-3.6-flash", "gemini-3.1-flash-lite"):  # old defaults
+        storage.set("ai.model", DEFAULTS["ai.model"])   # the fastest that understood every command
     if storage.has("rgb.state") and not storage.has("rgb.restricted"):
         storage.set("rgb.restricted", True)   # installs from before 1.0 only did the RAM and the fans: keep it so
     secrets = SecretStore(storage)
@@ -123,7 +156,9 @@ def main() -> int:
                             save=lambda st: storage.set("rgb.state", st),
                             restricted=bool(storage.get("rgb.restricted")),
                             disabled=set(storage.get("rgb.disabled") or ()),
-                            fans_per_port=int(storage.get("rgb.fans_per_port")))
+                            fans_per_port=int(storage.get("rgb.fans_per_port")),
+                            fan_type=str(storage.get("rgb.fan_type") or ""),
+                            fan_devices=storage.get("rgb.fan_devices") or {})
     lights.listen_pulse = bool(storage.get("rgb.listen_pulse"))
     register_rgb_tools(registry, lights, storage)
     permissions = PermissionManager()
@@ -134,7 +169,13 @@ def main() -> int:
 
     def lights_context() -> str:
         what = sorted({d["what"] for d in lights.summary()["devices"] if d["enabled"]})
-        return "Lights ASTRO controls on this PC: " + (", ".join(what) or "none found yet") + "."
+        fans = {"dual": "Their fans have an inner ring and an outer ring.",
+                "inner": "Their fans light up only INSIDE (no outer ring): any fan colour means that light; never use "
+                         "outer / outer_colors, and say so if the user asks for the outer ring.",
+                "outer": "Their fans light up only on the OUTSIDE (no inner ring): any fan colour means that light; "
+                         "for one named explicitly as inside, say they have no inner ring.",
+                "none": "Their fans have no lights."}[lights.kind_of_fans]
+        return "Lights ASTRO controls on this PC: " + (", ".join(what) or "none found yet") + ". " + fans
 
     orchestrator = Orchestrator(provider_factory, executor,
                                 max_steps=int(storage.get("ai.max_steps")),
@@ -159,8 +200,7 @@ def main() -> int:
         return 1
     dashboard, overlay = engine.rootObjects()[0], engine.rootObjects()[1]
 
-    # Overlay must never take focus away from the game/app in front.
-    make_no_activate(int(overlay.winId()))  # winId() creates the native window
+    attach_overlay(app, overlay)
 
     def show_dashboard() -> None:
         dashboard.show()
@@ -182,7 +222,7 @@ def main() -> int:
         act_open.setText(tr(lang, "tray.open"))
         act_talk.setText(tr(lang, "tray.talk"))
         act_quit.setText(tr(lang, "tray.quit"))
-        tray.setToolTip(f"{APP_NAME} · {backend.hotkeyText}")
+        tray.setToolTip(f"{APP_NAME} ({backend.hotkeyText})")
 
     retitle()
     backend.settingsChanged.connect(retitle)
@@ -209,6 +249,8 @@ def main() -> int:
         backend.changed.connect(lambda: lights.set_overlay("listening" if backend._state in busy else None))
     if "--background" not in sys.argv:   # started with Windows: stay in the tray, take no focus
         show_dashboard()
+    elif backend.hotkeyError:            # nobody would see it inside the closed window
+        tray.showMessage(APP_NAME, backend.hotkeyError, icon)
     code = app.exec()
     backend.shutdown()
     lights.stop()

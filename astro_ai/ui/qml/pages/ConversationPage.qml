@@ -8,17 +8,15 @@ Item {
     readonly property var t: backend.t
 
     ColumnLayout {
-        anchors.fill: parent
+        anchors.top: parent.top; anchors.bottom: parent.bottom
+        anchors.horizontalCenter: parent.horizontalCenter
+        width: Math.min(parent.width, 860)
         spacing: 16
 
-        RowLayout {
-            Layout.fillWidth: true
-            SectionTitle { text: page.t["conv.title"]; font.pixelSize: 18; color: Theme.text }
-            Item { Layout.fillWidth: true }
-            NButton { text: page.t["conv.clear"]; onClicked: backend.newConversation() }
-        }
+        NButton { Layout.alignment: Qt.AlignRight; visible: backend.conversation.length > 0
+                  text: page.t["conv.clear"]; onClicked: backend.newConversation() }
 
-        Card {
+        Item {
             Layout.fillWidth: true
             Layout.fillHeight: true
             ListView {
@@ -29,6 +27,8 @@ Item {
                 model: backend.conversation
                 onCountChanged: Qt.callLater(() => list.positionViewAtEnd())
                 Component.onCompleted: positionViewAtEnd()
+                Text { anchors.centerIn: parent; visible: list.count === 0; text: page.t["conv.empty"]; color: Theme.muted
+                       font.family: Theme.bodyFont; font.pixelSize: 15 }
                 delegate: Item {
                     id: msg
                     required property var modelData
@@ -41,9 +41,9 @@ Item {
                         anchors.left: msg.mine ? undefined : parent.left
                         width: Math.min(msg.width * 0.75, col.implicitWidth + 32)
                         height: col.implicitHeight + 24
-                        radius: 16
-                        color: msg.mine ? "#1A1430" : Theme.surface2
-                        border.color: msg.mine ? "#3B2A5C" : (modelData.status === "error" || modelData.status === "failed" ? "#5B2130" : Theme.border)
+                        radius: 18
+                        color: msg.mine ? "#34215C" : Theme.surface2
+                        border.color: msg.mine ? "transparent" : (modelData.status === "error" || modelData.status === "failed" ? "#5B2130" : Theme.border)
                         ColumnLayout {
                             id: col
                             x: 16; y: 12
@@ -94,19 +94,6 @@ Item {
             }
         }
 
-        RowLayout {
-            Layout.fillWidth: true
-            spacing: 10
-            NField {
-                id: input
-                Layout.fillWidth: true
-                placeholderText: page.t["home.type_here"]
-                onAccepted: send()
-                function send() { backend.submitText(text); text = "" }
-            }
-            NButton { text: page.t["conv.send"]; primary: true; enabled: !backend.busy; onClicked: input.send() }
-            NButton { text: page.t["qa.talk"]; onClicked: backend.talk() }
-            NButton { text: page.t["conv.cancel"]; danger: true; visible: backend.busy; onClicked: backend.cancel() }
-        }
+        CommandBar { Layout.fillWidth: true }
     }
 }

@@ -8,6 +8,11 @@ Three parts, each with its own look: the Lian Li fans, the RAM, and everything e
 (motherboard, graphics card, strips, keyboard, mouse...). Fan effects are the hub's own firmware effects, set
 per channel: 4 ports x 2 channels, even channel = inner ring, odd = outer ring, 16 LEDs per
 fan, so the inner and outer rings can run an effect in different colours, like L-Connect.
+
+Not everybody has such fans, so the user says which kind theirs are (`fan_type`): light inside and
+outside, inside only, outside only, or no lights at all. Every look stays stored as it was asked
+for; it is fitted to the fans when it is shown, so themes and voice commands suit any kind. Without
+a Lian Li hub, the fan controllers OpenRGB finds play the part of "the fans".
 """
 from __future__ import annotations
 
@@ -84,6 +89,10 @@ TARGETS = ("all",) + PARTS
 LEDS_PER_FAN = 16
 FANS_PER_PORT = 3   # what L-Connect reports for this PC (4 ports x 3 fans)
 PORTS = 4
+FAN_TYPES = ("dual", "inner", "outer", "none")
+# devices (OpenRGB kinds / names) that light the case fans when there is no Lian Li hub
+FAN_KINDS = ("cooler", "strip", "case")
+_FAN_NAME = re.compile(r"\bfans?\b|uni ?hub|lighting node|commander|smart device|\bhue\b|riing|aer rgb", re.I)
 
 
 def fan_effect(e: str) -> str:
@@ -179,9 +188,12 @@ def gradient(colors: list[RGB], pos: float) -> RGB:
     return tuple(round(a[j] + (b[j] - a[j]) * t) for j in range(3))  # type: ignore[return-value]
 
 
-def ring_colors(st: LightState, ring: str) -> list[RGB]:
-    """The colours one ring uses. Without explicit outer colours: 1st colour inner, 2nd outer, ..."""
+def ring_colors(st: LightState, ring: str, fan_type: str = "dual") -> list[RGB]:
+    """The colours one ring uses. Without explicit outer colours: 1st colour inner, 2nd outer, ...
+    Fans with one ring show all the colours on it."""
     cols = st.colors or [(255, 255, 255)]
+    if fan_type != "dual":
+        return list(dict.fromkeys(list(cols) + list(st.outer or [])))
     if st.outer:
         return list(cols) if ring == "inner" else list(st.outer)
     if len(cols) >= 2:
@@ -189,18 +201,19 @@ def ring_colors(st: LightState, ring: str) -> list[RGB]:
     return list(cols)
 
 
-def fan_static(st: LightState, fan: int, ring: str) -> RGB:
+def fan_static(st: LightState, fan: int, ring: str, fan_type: str = "dual") -> RGB:
     """The colour one fan ring shows in a still picture (static / custom / breathing)."""
     if st.effect == "custom" and st.fans:
         return st.fans[fan % len(st.fans)][ring]
-    rc = ring_colors(st, ring)
+    rc = ring_colors(st, ring, fan_type)
     return rc[fan % len(rc)]
 
 
-def hub_channel(st: LightState, channel: int, fans_per_port: int) -> tuple:
+def hub_channel(st: LightState, channel: int, fans_per_port: int, fan_type: str = "dual") -> tuple:
     """(effect code, colour bytes, speed 0..4, direction, brightness 0..4) for one hub channel."""
     port, ring = channel // 2, ("inner" if channel % 2 == 0 else "outer")
-    if not st.on or st.effect == "off":
+    missing = fan_type in ("inner", "outer") and ring != fan_type   # these fans have no such ring
+    if not st.on or st.effect == "off" or missing:
         return (0x01, bytes(fans_per_port * LEDS_PER_FAN * 3), 0, 0, 4)
     eff = fan_effect(st.effect)
     code, n, has_dir = FAN_FX[eff]
@@ -208,9 +221,9 @@ def hub_channel(st: LightState, channel: int, fans_per_port: int) -> tuple:
         k = st.brightness / 100.0
         leds: list[RGB] = []
         for f in range(fans_per_port):
-            leds += [_scale(fan_static(st, port * fans_per_port + f, ring), k)] * LEDS_PER_FAN
+            leds += [_scale(fan_static(st, port * fans_per_port + f, ring, fan_type), k)] * LEDS_PER_FAN
         return (code, rbg(leds), level(st.speed), 0, 4)
-    rc = ring_colors(st, ring)
+    rc = ring_colors(st, ring, fan_type)
     cols = (rc * 4)[:n] if n else []
     bright = level(st.brightness) if st.brightness <= 0 else max(1, level(st.brightness))
     return (code, effect_colour_block(cols, n), level(st.speed), st.direction if has_dir else 0, bright)
@@ -311,12 +324,14 @@ def launch_openrgb(restricted: bool = False) -> bool:
 class Device:
     index: int
     name: str
-    kind: str          # "ram" | "fans" (Lian Li hub) | "other"
+    kind: str          # "ram" | "fans" | "other"
     leds: int
     location: str = ""
     zones: list[int] = field(default_factory=list)   # LEDs per zone (fans: per channel)
     modes: list = field(default_factory=list)          # the device's own modes (hardware effects)
     what: str = ""                                     # motherboard | gpu | keyboard | ...
+    zone_names: list[str] = field(default_factory=list)
+    hub: bool = False                                  # the Lian Li hub ASTRO drives itself
 
     @property
     def key(self) -> str:
@@ -324,7 +339,7 @@ class Device:
 
     @property
     def fan_count(self) -> int:
-        return (len(self.zones) // 2) * (self.zones[0] // LEDS_PER_FAN) if self.kind == "fans" and self.zones else 0
+        return (len(self.zones) // 2) * (self.zones[0] // LEDS_PER_FAN) if self.hub and self.zones else 0
 
 
 class LightingEngine:
@@ -332,7 +347,9 @@ class LightingEngine:
                  save: Callable[[dict], None] | None = None, client_factory=OpenRGBClient,
                  hub_factory=SLInfinityHub, restricted: bool = False, disabled: set[str] | None = None,
                  port: int = PORT, on_change: Callable[[], None] | None = None,
-                 fans_per_port: int = FANS_PER_PORT):
+                 fans_per_port: int = FANS_PER_PORT, fan_type: str = "", fan_devices: dict | None = None):
+        self.fan_type = fan_type if fan_type in FAN_TYPES else ""   # "" = the user was not asked yet
+        self.fan_devices: dict = dict(fan_devices or {})   # Device.key -> is it fans? (the user's word)
         self.fans_per_port = max(1, min(4, fans_per_port))   # Lian Li hub: fans on each port
         self.restricted = restricted              # only the RAM (and the hub), nothing else
         self.disabled: set[str] = set(disabled or ())   # Device.key the user switched off in ASTRO
@@ -352,7 +369,6 @@ class LightingEngine:
         other = saved.get("other") if saved else None
         self.other = LightState.from_json(other) if isinstance(other, dict) else ram_from(self.fans)
         self.other.effect = other_effect(self.other.effect)
-        self.fans.effect = fan_effect(self.fans.effect) if self.fans.effect != "custom" or self.fans.fans else "static"
         self.ram.effect = ram_effect(self.ram.effect)
         self.overlay: str | None = None            # "listening" pulse
         self.listen_pulse = True
@@ -444,6 +460,40 @@ class LightingEngine:
             time.sleep(0.1)
         return self.status == "ready" and bool(self.devices)
 
+    # ----------------------------------------------------------- fan kinds --
+    @property
+    def has_hub(self) -> bool:
+        return any(d.hub for d in self.devices)
+
+    @property
+    def kind_of_fans(self) -> str:
+        """What the looks are fitted to; before the user chose: what the hardware suggests."""
+        return self.fan_type or ("dual" if self.has_hub or not self.devices else "inner")
+
+    def _fan_fx(self, effect: str) -> str:
+        """The hub has its own effects; other makers' fans have the common ones."""
+        return other_effect(effect) if self.has("fans") and not self.has_hub else fan_effect(effect)
+
+    def _is_fan(self, d: Device, hub: bool) -> bool:
+        if d.key in self.fan_devices:
+            return bool(self.fan_devices[d.key])
+        return not hub and self.fan_type != "none" and (d.what in FAN_KINDS or bool(_FAN_NAME.search(d.name)))
+
+    def set_fan_type(self, kind: str) -> None:
+        if kind not in FAN_TYPES:
+            return
+        with self._lock:
+            self.fan_type = kind
+            self._rebuild()
+        self._wake.set()
+
+    def set_fan_device(self, key: str, is_fan: bool) -> None:
+        """The user says whether a device lights the case fans (e.g. fans on a motherboard header)."""
+        with self._lock:
+            self.fan_devices[key] = bool(is_fan)
+            self._rebuild()
+        self._wake.set()
+
     # --------------------------------------------------------------- public --
     def get(self, target: str) -> LightState:
         return {"ram": self.ram, "other": self.other}.get(target, self.fans)
@@ -454,7 +504,7 @@ class LightingEngine:
         with self._lock:
             if fans is not None:
                 if fans.effect != "custom" or not fans.fans:
-                    fans.effect = fan_effect(fans.effect)
+                    fans.effect = self._fan_fx(fans.effect)
                 self.fans = fans
             if ram is not None:
                 ram.effect = ram_effect(ram.effect)
@@ -533,11 +583,12 @@ class LightingEngine:
             return {"status": self.status, "state": self.fans.to_json(), "ram": self.ram.to_json(),
                     "other": self.other.to_json(),
                     "devices": [{"name": d.name, "kind": d.kind, "what": d.what or d.kind, "leds": d.leds,
-                                 "fans": d.fan_count, "key": d.key, "enabled": d.key not in self.disabled}
+                                 "fans": d.fan_count, "hub": d.hub, "key": d.key, "enabled": d.key not in self.disabled}
                                 for d in self.devices]}
 
     def has(self, part: str) -> bool:
-        return any(d.kind == part and d.key not in self.disabled for d in self.devices)
+        return any(d.kind == part and d.key not in self.disabled for d in self.devices) \
+            and not (part == "fans" and self.fan_type == "none")
 
     def can_start(self) -> bool:
         """Whether there is a lighting engine to wait for at all."""
@@ -547,15 +598,17 @@ class LightingEngine:
         return sum(d.fan_count for d in self.devices)
 
     def ring_colors(self) -> dict:
-        return {"inner": ring_colors(self.fans, "inner"), "outer": ring_colors(self.fans, "outer")}
+        kind = self.kind_of_fans
+        return {"inner": ring_colors(self.fans, "inner", kind), "outer": ring_colors(self.fans, "outer", kind)}
 
     def current_fan_colors(self) -> list[dict]:
         """What every fan shows (still picture of the current state), to edit from."""
-        n = self.fan_count() or FANS_PER_PORT * PORTS
+        n, kind = self.fan_count() or FANS_PER_PORT * PORTS, self.kind_of_fans
         st = self.fans
         if st.effect == "custom" and st.fans and len(st.fans) == n:
             return [dict(f) for f in st.fans]
-        return [{"inner": fan_static(st, i, "inner"), "outer": fan_static(st, i, "outer")} for i in range(n)]
+        return [{"inner": fan_static(st, i, "inner", kind), "outer": fan_static(st, i, "outer", kind)}
+                for i in range(n)]
 
     def ram_colors(self) -> list[list[RGB]]:
         """Per RAM stick, its LEDs' colours (still picture) for the page."""
@@ -596,7 +649,8 @@ class LightingEngine:
             if "sl infinity" in c.name.lower() and self.hub is not None:
                 continue   # ASTRO drives this hub itself
             devs.append(Device(c.index, c.name, kind, len(c.leds), c.location,
-                               [z.leds_count for z in c.zones], list(c.modes), KINDS.get(c.type, "light")))
+                               [z.leds_count for z in c.zones], list(c.modes), KINDS.get(c.type, "light"),
+                               [str(getattr(z, "name", "") or "") for z in c.zones]))
         devs.sort(key=lambda d: (d.kind != "ram", d.what, d.location))
         with self._lock:
             self._orgb_devices = devs
@@ -618,10 +672,14 @@ class LightingEngine:
     def _rebuild(self) -> None:
         with self._lock:
             devs = list(self._orgb_devices)
-            if self.hub is not None and self.hub.alive:
+            hub = self.hub is not None and self.hub.alive
+            for d in devs:
+                if d.kind != "ram":
+                    d.kind = "fans" if self._is_fan(d, hub) else "other"
+            if hub:
                 per = self.fans_per_port * LEDS_PER_FAN
                 devs.append(Device(-1, getattr(self.hub, "name", "Lian Li"), "fans", per * PORTS * 2,
-                                   "USB", [per] * (PORTS * 2), what="fans"))
+                                   "USB", [per] * (PORTS * 2), what="fans", hub=True))
             self.devices = devs
             self._last.clear()
             self._dirty = True
@@ -645,6 +703,15 @@ class LightingEngine:
     def _plan(self, d: Device) -> tuple:
         """("direct", colours) or ("mode", index, Mode, led colours | None)."""
         st = self._effective(d.kind)
+        rings: list[str] = []
+        if d.kind == "fans":
+            kind = self.kind_of_fans
+            if kind == "dual" and st.on:   # some makers name the zones of the two rings
+                rings = [next((r for r in ("inner", "outer") if r in n.lower()), "") for n in d.zone_names]
+                rings = rings if all(rings) and {"inner", "outer"} <= set(rings) else []
+            by_ring = {r: ring_colors(st, r) for r in ("inner", "outer")}
+            st = st.copy()
+            st.colors = ring_colors(st, "inner", "inner")   # one light: it shows all the colours
         if d.kind == "ram":
             eff = "off" if not st.on else ram_effect(st.effect)
             names = (RAM_FX.get(eff),)
@@ -658,6 +725,11 @@ class LightingEngine:
             k = 0.0 if eff == "off" else st.brightness / 100.0
             if eff in ("rainbow", "spectrum"):   # no such mode on this device: a still rainbow
                 st = LightState(RAINBOW)
+            if rings and eff == "static":
+                leds: list[RGB] = []
+                for r, n in zip(rings, d.zones):
+                    leds += self._ram_leds(LightState(by_ring[r]), n, k)
+                return ("direct", leds)
             return ("direct", self._ram_leds(st, d.leds, k))
         m = _copy_mode(d.modes[idx])
         if eff == "off":
@@ -665,7 +737,7 @@ class LightingEngine:
         m.speed = round(m.speed_min + (m.speed_max - m.speed_min) * st.speed / 100)
         if m.brightness_max:
             m.brightness = max(1, round(m.brightness_max * st.brightness / 100))
-        leds = None
+        leds = None   # type: ignore[assignment]
         if m.colors_max:
             want = m.colors_max
             cols = st.colors or [LISTEN_COLOR]
@@ -702,10 +774,12 @@ class LightingEngine:
         for d in devices:
             if d.key in disabled or self._stop.is_set():
                 continue
-            if d.kind == "fans":
+            if d.kind == "fans" and self.fan_type == "none":
+                continue               # no lights in these fans: nothing to send
+            if d.hub:
                 st = self._effective("fans")
                 for ch in range(len(d.zones)):
-                    plan = hub_channel(st, ch, self.fans_per_port)
+                    plan = hub_channel(st, ch, self.fans_per_port, self.kind_of_fans)
                     key = ("hub", ch)
                     if force or self._last.get(key) != plan:
                         self.hub.set_channel(ch, self.fans_per_port, plan[0], plan[1], plan[2], plan[3], plan[4])

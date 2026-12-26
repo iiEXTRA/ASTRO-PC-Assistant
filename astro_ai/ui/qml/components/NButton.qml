@@ -12,10 +12,11 @@ Button {
     font.pixelSize: 14
     font.weight: Font.Medium
     hoverEnabled: true
+    HoverHandler { cursorShape: b.enabled ? Qt.PointingHandCursor : Qt.ArrowCursor }
     contentItem: Text {
         text: b.text
         font: b.font
-        color: !b.enabled ? Theme.dim : (b.primary ? "#0A0A10" : (b.danger ? Theme.red : Theme.text))
+        color: !b.enabled ? Theme.dim : (b.primary ? "#12061F" : (b.danger ? Theme.red : Theme.text))
         horizontalAlignment: Text.AlignHCenter
         verticalAlignment: Text.AlignVCenter
         elide: Text.ElideRight
@@ -23,9 +24,9 @@ Button {
     background: Rectangle {
         radius: 12
         color: b.primary ? (b.down ? Qt.darker(b.accent, 1.2) : b.accent)
-                         : (b.hovered ? "#1A1A2A" : Theme.surface2)
-        border.color: b.primary ? b.accent : (b.hovered && b.enabled ? b.accent : Theme.border2)
-        border.width: 1
+                         : (b.hovered && b.enabled ? Theme.hover : Theme.surface2)
+        border.color: b.visualFocus ? Theme.text : b.primary ? "transparent" : Theme.border2
+        border.width: b.visualFocus ? 2 : b.primary ? 0 : 1
         opacity: b.enabled ? 1 : 0.5
     }
 }

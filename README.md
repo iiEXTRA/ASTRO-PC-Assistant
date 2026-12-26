@@ -35,7 +35,7 @@ A voice assistant for Windows that controls your apps, sound, Discord and PC lig
 
 ## الإضاءة: وش يدعم؟
 
-أسترو يستخدم [OpenRGB](https://openrgb.org) المجاني، ويدعم مئات القطع من أغلب الشركات: مذربورد، رام، كرت شاشة، كيبورد، ماوس، ستربات ومبرّدات. ومراوح Lian Li SL Infinity يتحكم فيها أسترو مباشرة.
+أسترو يستخدم [OpenRGB](https://openrgb.org) المجاني، ويدعم مئات القطع من أغلب الشركات: مذربورد، رام، كرت شاشة، كيبورد، ماوس، ستربات ومبرّدات. ومراوح Lian Li SL Infinity يتحكم فيها أسترو مباشرة. أول ما تفتحه يسألك عن نوع مراوحك (إضاءة داخلية وخارجية، داخلية بس، خارجية بس)، والثيمات والأوامر الصوتية تتأقلم معه.
 
 - **مو كل قطعة في العالم مدعومة.** شوف [قائمة الأجهزة](https://openrgb.org/devices.html) قبل.
 - برامج الإضاءة الثانية (iCUE وArmoury Crate وغيرها) ممكن تتعارض معه، فسكّرها.
@@ -60,11 +60,11 @@ A voice assistant for Windows that controls your apps, sound, Discord and PC lig
 4. The speech model is downloaded once: about 0.5 GB, plus 2.2 GB on PCs with an NVIDIA GPU.
 5. For lighting, open the **Lighting** page and press **Download and set up**. Windows asks for approval once.
 
-Needs Windows 10 (1809) or 11, 64-bit, a microphone and an internet connection. Default shortcut: `Ctrl+Shift+Backspace`.
+Needs Windows 10 (1809) or 11, 64-bit, a microphone and an internet connection. Default shortcut: `Ctrl+Shift+Backspace`. To change it, click it in Settings and press the keys you want.
 
 ### Lighting support
 
-ASTRO drives [OpenRGB](https://openrgb.org) for motherboards, RAM, graphics cards, keyboards, mice, strips and coolers, and talks to the Lian Li Uni Hub SL Infinity directly. Not every device is supported: see OpenRGB's [device list](https://openrgb.org/devices.html). Close vendor lighting apps, since two programs driving the same lights conflict. Motherboard ARGB headers that report no length are set to 60 LEDs.
+ASTRO drives [OpenRGB](https://openrgb.org) for motherboards, RAM, graphics cards, keyboards, mice, strips and coolers, and talks to the Lian Li Uni Hub SL Infinity directly. It asks once how your fans light up (inside and outside, inside only, outside only) and fits themes and voice commands to that. Not every device is supported: see OpenRGB's [device list](https://openrgb.org/devices.html). Close vendor lighting apps, since two programs driving the same lights conflict. Motherboard ARGB headers that report no length are set to 60 LEDs.
 
 The setup downloads OpenRGB 1.1 and the PawnIO 2.2.0 driver from their official releases, checks their SHA-256, installs them under Program Files and adds a logon task. OpenRGB only listens on `127.0.0.1`. Uninstalling ASTRO offers to remove OpenRGB; PawnIO has its own entry in Windows' installed apps.
 

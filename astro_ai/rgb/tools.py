@@ -15,6 +15,7 @@ _EFFECT_AR = {"static": "ثابت", "custom": "ألوان لكل مروحة", "b
               "off": "مطفية"}
 _TARGET_AR = {"all": "", "ram": " الرامات", "fans": " المراوح", "other": " باقي الأجهزة"}
 
+NO_RING = "the user's fans have no {} ring light, they light up only on the {}; nothing was changed"
 NOT_READY = ("no controllable lights were found. If this is a new install, the user must press 'Set up lighting' "
              "on ASTRO's Lighting page once; otherwise the lighting engine is still starting")
 
@@ -56,7 +57,7 @@ def register_rgb_tools(registry: ToolRegistry, engine: LightingEngine, storage) 
             cols = "rainbow colours"
         elif what == "fans" and st.effect != "custom":
             ring = engine.ring_colors()
-            cols = ("inner " + "+".join(hex_of(c) for c in ring["inner"]) + ", outer "
+            cols = " + ".join(hex_of(c) for c in ring["inner"]) if engine.kind_of_fans != "dual" else ("inner " + "+".join(hex_of(c) for c in ring["inner"]) + ", outer "
                     + "+".join(hex_of(c) for c in ring["outer"]))
         else:
             cols = " + ".join(hex_of(c) for c in st.colors)
@@ -74,7 +75,7 @@ def register_rgb_tools(registry: ToolRegistry, engine: LightingEngine, storage) 
         return f" (devices ASTRO controls: {', '.join(sorted(set(names))) or 'none'}; other lights are not controllable)"
 
     # ---------------------------------------------------------------- set --
-    def changed(base: LightState, a: dict, kind: str) -> LightState | str:
+    def changed(base: LightState, a: dict, kind: str, target: str = "all") -> LightState | str:
         st = base.copy()
         st.on = True
         if "colors" in a or "outer_colors" in a:
@@ -84,8 +85,14 @@ def register_rgb_tools(registry: ToolRegistry, engine: LightingEngine, storage) 
                 return f"unknown colour(s): {', '.join(unknown)}"
             cols = [parse_color(c) for c in a.get("colors", [])]
             outer = [parse_color(c) for c in a.get("outer_colors", [])]
+            fan_type = engine.kind_of_fans
             if kind != "fans":
                 st.colors = (cols + outer) or st.colors
+            elif fan_type != "dual":            # one ring: only what was said about that ring counts
+                if fan_type == "inner" and outer and not cols and target != "all":
+                    return NO_RING.format("outer", "inside")
+                st.colors = (outer or cols) if fan_type == "outer" else (cols or outer)
+                st.outer = st.fans = None
             else:
                 if cols:
                     st.colors = cols
@@ -111,9 +118,11 @@ def register_rgb_tools(registry: ToolRegistry, engine: LightingEngine, storage) 
         if (bad := ready()):
             return bad
         target = a.get("target", "all")
+        if target == "other" and not engine.has("other") and engine.has("fans") and not engine.has_hub:
+            target = "fans"        # e.g. "the motherboard" when the fans are plugged into it
         if target != "all" and not engine.has(target):
             return ToolResult(False, f"ASTRO controls no '{target}' lights on this PC" + devices_note())
-        new = {p: changed(engine.get(p), a, p) for p in PARTS if target in ("all", p)}
+        new = {p: changed(engine.get(p), a, p, target) for p in PARTS if target in ("all", p)}
         for x in new.values():
             if isinstance(x, str):
                 return ToolResult(False, x, data={"known_colors": color_names()})
@@ -124,14 +133,14 @@ def register_rgb_tools(registry: ToolRegistry, engine: LightingEngine, storage) 
     add("rgb_set_lighting",
         "Change the PC's RGB lighting: fans, RAM, and every other light ASTRO controls. Give only "
         "what the user asked to change, the rest stays. colors: English colour names or #hex, in order "
-        "('white with green' -> ['white','green']); on the fans the 1st colour is the inner ring and the 2nd the "
-        "outer ring (outer_colors sets the outer ring explicitly, then colors is the inner ring only). On the RAM "
+        "('white with green' -> ['white','green']); on fans with two rings the 1st colour is the inner ring and the "
+        "2nd the outer ring (outer_colors sets the outer ring explicitly, then colors is the inner ring only). On the RAM "
         "the colours blend along each stick. Fan effects (the Lian Li hub's own, as in L-Connect): static, "
         "breathing, meteor, runway, tide, mixing, staggered (2 colours each ring), stack (1), color_cycle (3), "
         "groove, render, tunnel (up to 4), rainbow (rainbow wave), rainbow_morph (all colours fade), stack_multi, "
         "neon (own colours). RAM effects: static, breathing, flashing, spectrum, rainbow, chase_fade, chase, "
         "random_flicker. With target all, each device gets the closest effect it has. target: all (default), "
-        "fans (Lian Li), ram, or other (motherboard, graphics card, strips, keyboard, mouse...).",
+        "fans, ram, or other (motherboard, graphics card, strips, keyboard, mouse...).",
         _obj({"colors": {"type": "array", "items": {"type": "string"}, "maxItems": 6},
               "outer_colors": {"type": "array", "items": {"type": "string"}, "maxItems": 4},
               "effect": {"type": "string", "enum": list(EFFECTS)},
@@ -152,14 +161,19 @@ def register_rgb_tools(registry: ToolRegistry, engine: LightingEngine, storage) 
             return bad
         n = engine.fan_count()
         if not n:
-            return ToolResult(False, "no Lian Li fans found")
+            return ToolResult(False, "single fans can only be coloured on a Lian Li hub"
+                              + ("; use rgb_set_lighting with target fans" if engine.has("fans") else ""))
         nums = a.get("fans") or list(range(1, n + 1))
         bad_nums = [x for x in nums if not 1 <= x <= n]
         if bad_nums:
             return ToolResult(False, f"there are only {n} fans (1-{n})")
-        inner = parse_color(a["inner"]) if a.get("inner") else None
-        outer = parse_color(a["outer"]) if a.get("outer") else None
-        if (a.get("inner") and not inner) or (a.get("outer") and not outer):
+        whole = parse_color(a["color"]) if a.get("color") else None
+        inner = parse_color(a["inner"]) if a.get("inner") else whole
+        outer = parse_color(a["outer"]) if a.get("outer") else whole
+        fan_type = engine.kind_of_fans
+        if (fan_type == "inner" and outer and not inner) or (fan_type == "outer" and inner and not outer):
+            return ToolResult(False, NO_RING.format(*(("outer", "inside") if fan_type == "inner" else ("inner", "outside"))))
+        if (a.get("inner") and not inner) or (a.get("outer") and not outer) or (a.get("color") and not whole):
             return ToolResult(False, "unknown colour", data={"known_colors": color_names()})
         st = engine.fans.copy()
         st.fans = engine.current_fan_colors()
@@ -172,17 +186,20 @@ def register_rgb_tools(registry: ToolRegistry, engine: LightingEngine, storage) 
                 f["outer"] = outer
         engine.set(fans=st)
         storage.set("rgb.theme", None)
-        return sent(f"fans {nums}: inner {a.get('inner', 'unchanged')}, outer {a.get('outer', 'unchanged')}")
+        if fan_type != "dual":
+            return sent(f"fans {nums}: {a.get(fan_type) or a.get('color')}")
+        return sent(f"fans {nums}: inner {a.get('inner') or a.get('color', 'unchanged')}, "
+                    f"outer {a.get('outer') or a.get('color', 'unchanged')}")
 
     add("rgb_set_fans",
-        "Colour single Lian Li fans (numbered 1..12: 3 per port, port 1 first). inner = the fan's middle "
-        "ring, outer = the side ring; give one or both. Leave fans empty for all fans. The fans then stay solid.",
+        "Colour single Lian Li fans (numbered 1..12: 3 per port, port 1 first). color = the whole fan; inner = the "
+        "fan's middle ring only, outer = the side ring only. Leave fans empty for all fans. The fans then stay solid.",
         _obj({"fans": {"type": "array", "items": {"type": "integer"}},
-              "inner": {"type": "string"}, "outer": {"type": "string"}}),
+              "color": {"type": "string"}, "inner": {"type": "string"}, "outer": {"type": "string"}}),
         set_fans,
         lambda a: f"Fans {a.get('fans') or 'all'}",
         lambda a: "المراوح " + (" ".join(map(str, a["fans"])) if a.get("fans") else "كلها")
-        + (f" داخلي {a['inner']}" if a.get("inner") else "") + (f" خارجي {a['outer']}" if a.get("outer") else ""))
+        + (f" {arabic_name(a['color'])}" if a.get("color") else "") + (f" داخلي {a['inner']}" if a.get("inner") else "") + (f" خارجي {a['outer']}" if a.get("outer") else ""))
 
     # -------------------------------------------------------------- power --
     def power(a: dict, ctx: ToolContext) -> ToolResult:
