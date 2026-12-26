@@ -25,6 +25,7 @@ Window {
         devices: "M4 4 H10 V10 H4 Z M14 4 H20 V10 H14 Z M4 14 H10 V20 H4 Z M14 14 H20 V20 H14 Z",
         profiles: "M9 18 H15 M10 21 H14 M12 3 A6 6 0 0 1 15.6 13.8 C15 14.4 14.8 15 14.8 15.6 H9.2 C9.2 15 9 14.4 8.4 13.8 A6 6 0 0 1 12 3 Z",
         settings: "M12 9 A3 3 0 1 0 12 15 A3 3 0 1 0 12 9 Z M12 2 V5 M12 19 V22 M2 12 H5 M19 12 H22 M4.9 4.9 L7 7 M17 17 L19.1 19.1 M4.9 19.1 L7 17 M17 7 L19.1 4.9",
+        founder: "M4.5 19.5 H19.5 M5 16 L3.5 7.5 L8.5 11 L12 5 L15.5 11 L20.5 7.5 L19 16 Z",
         mic: "M12 3 A3 3 0 0 1 15 6 V11 A3 3 0 0 1 9 11 V6 A3 3 0 0 1 12 3 Z M5 11 A7 7 0 0 0 19 11 M12 18 V21"
     })
 
@@ -62,7 +63,7 @@ Window {
                                font.family: Theme.latinHead; font.pixelSize: 21; font.weight: Font.Bold; font.letterSpacing: 2 }
                     }
                     Repeater {
-                        model: ["home", "conversation", "devices", "profiles", "settings"]
+                        model: ["home", "conversation", "devices", "profiles", "settings", "founder"]
                         delegate: NavButton {
                             required property string modelData
                             required property int index
@@ -109,7 +110,7 @@ Window {
                     Text {
                         anchors.left: parent.left; anchors.leftMargin: 32
                         anchors.bottom: parent.bottom; anchors.bottomMargin: 6
-                        text: win.t["nav." + ["home", "conversation", "devices", "profiles", "settings"][win.page]]
+                        text: win.t["nav." + ["home", "conversation", "devices", "profiles", "settings", "founder"][win.page]]
                         color: Theme.text; font.family: Theme.headFont; font.pixelSize: 24; font.weight: Font.Bold
                     }
                     Row {
@@ -135,6 +136,7 @@ Window {
                     DevicesPage {}
                     ProfilesPage {}
                     SettingsPage {}
+                    FounderPage {}
                 }
             }
         }

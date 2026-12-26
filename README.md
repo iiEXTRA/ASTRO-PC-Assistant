@@ -98,6 +98,10 @@ astro_ai/ui/      QML window and overlay
 
 Third-party software: [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
 
+## المالك والمؤسس / Owner and founder
+
+**EXTRA**: [TikTok @u.exz](https://www.tiktok.com/@u.exz), [Instagram @u_exz](https://www.instagram.com/u_exz)
+
 ## الرخصة / License
 
 GPL-2.0-or-later. See [LICENSE](LICENSE).

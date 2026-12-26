@@ -8,6 +8,12 @@ STRINGS: dict[str, dict[str, str]] = {
     "nav.devices": {"ar": "البرامج", "en": "Apps"},
     "nav.profiles": {"ar": "الإضاءة", "en": "Lighting"},
     "nav.settings": {"ar": "الإعدادات", "en": "Settings"},
+    "nav.founder": {"ar": "المالك والمؤسس", "en": "Owner and founder"},
+    "own.line": {"ar": "أسترو برنامج EXTRA، مالكه ومؤسسه.", "en": "ASTRO belongs to EXTRA, its owner and founder."},
+    "own.follow": {"ar": "تابع EXTRA على:", "en": "Follow EXTRA on:"},
+    "own.tiktok": {"ar": "تيك توك", "en": "TikTok"},
+    "own.instagram": {"ar": "انستقرام", "en": "Instagram"},
+    "own.open": {"ar": "افتح", "en": "Open"},
     # states
     "state.idle": {"ar": "جاهز", "en": "Ready"},
     "state.listening": {"ar": "أسمعك…", "en": "Listening…"},

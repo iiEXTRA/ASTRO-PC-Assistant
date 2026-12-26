@@ -7,7 +7,7 @@ os.environ.setdefault("QT_QUICK_CONTROLS_STYLE", "Basic")
 
 import pytest
 import PySide6.QtQuick  # noqa: F401 - windows arrive as QQuickWindow
-from PySide6.QtCore import QEvent, Qt, QUrl
+from PySide6.QtCore import QEvent, QObject, Qt, QUrl
 from PySide6.QtGui import QKeyEvent
 from PySide6.QtQml import QQmlApplicationEngine
 from PySide6.QtTest import QTest
@@ -166,7 +166,17 @@ def test_every_page_opens_without_warnings(ui, lang):
     b, main, _o, warnings = ui
     b.setLanguage(lang)
     main.show()
-    for page in range(5):
+    for page in range(6):
         main.setProperty("page", page)
         QTest.qWait(60)
+    assert not warnings
+
+
+def test_founder_page_names_the_owner_and_links_to_them(ui):
+    _b, main, _o, warnings = ui
+    main.show()
+    main.setProperty("page", 5)
+    QTest.qWait(80)
+    links = {n: main.findChild(QObject, n).property("url") for n in ("tiktok", "instagram")}
+    assert links == {"tiktok": "https://www.tiktok.com/@u.exz", "instagram": "https://www.instagram.com/u_exz"}
     assert not warnings
