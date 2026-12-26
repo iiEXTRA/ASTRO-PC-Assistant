@@ -728,8 +728,8 @@ def register_system_tools(registry: ToolRegistry, index: AppIndex | None = None)
                 if browser.press_player_button(a["action"], state[1].title):
                     return ToolResult(True, f"{a['action']} done", verified=True)
                 return ToolResult(False, "the player in the browser has no such button within reach", said={
-                    "ar": "ما قدرت أنتقل: المشغل ما فيه زر لها، أو التاب مو ظاهر في المتصفح.",
-                    "en": "I could not skip: the player has no such button, or its tab is not the one on show."})
+                    "ar": "ما قدرت أنتقل. لازم صفحة المقطع تكون ظاهرة قدامك، مو مغطاة ببرنامج ثاني.",
+                    "en": "I could not skip. The video's page has to be visible, not covered by another window."})
         res = web.media_command(a["action"])
         if res is None:
             return ToolResult(False, "nothing is playing in any app right now")

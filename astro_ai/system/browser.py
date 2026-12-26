@@ -116,7 +116,8 @@ _PLAYER = {"next": {"ytp-next-button", "next-button"}, "previous": {"ytp-prev-bu
 
 def press_player_button(action: str, playing: str) -> bool:
     """Next / previous inside a YouTube page, for browsers that do not offer it to Windows (Opera).
-    Only the tab on show can be reached. True when the page's title changed."""
+    Only the tab on show can be reached, and mostly not while another window covers the browser:
+    it hides its page then. True when the page's title changed."""
     import uiautomation as auto
     import win32gui
 
@@ -127,14 +128,19 @@ def press_player_button(action: str, playing: str) -> bool:
         it = auto.uiautomation._AutomationClient.instance().IUIAutomation
         is_button = it.CreateOrCondition(it.CreatePropertyCondition(30003, 50000), it.CreatePropertyCondition(30003, 50005))
         for win in wins[:2]:
-            pages: list[int] = []
-            win32gui.EnumChildWindows(win.hwnd, lambda h, _: pages.append(h) or True, None)
-            pages = [h for h in pages if win32gui.GetClassName(h) == "Chrome_RenderWidgetHostHWND"]
-            deadline = time.time() + 2.5             # the first time, the browser has to describe the page first
+            deadline = time.time() + 3               # the first time, the browser has to describe the page first
             while time.time() < deadline:
+                inner: list[int] = []
+                win32gui.EnumChildWindows(win.hwnd, lambda h, _: inner.append(h) or True, None)
+                # reading everything once is what makes the browser describe its page
+                pages = [h for h in inner if win32gui.GetClassName(h) == "Chrome_RenderWidgetHostHWND"] + [win.hwnd]
                 for h in pages:
                     try:
-                        found = auto.ControlFromHandle(h).Element.FindAll(4, is_button)
+                        page = auto.ControlFromHandle(h).Element
+                        found = page.FindAll(4, is_button)
+                        if h != win.hwnd and not found.Length:
+                            page.FindAll(4, it.CreateTrueCondition())
+                            continue
                     except Exception:
                         continue
                     for i in range(found.Length):
