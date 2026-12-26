@@ -14,10 +14,11 @@ from typing import Any, Callable
 from PySide6.QtCore import Property, QCoreApplication, QEvent, QObject, Qt, QTimer, QUrl, Signal, Slot
 from PySide6.QtMultimedia import QAudioOutput, QMediaPlayer
 
-from ..apps.index import AppIndex
+from ..apps.index import AppEntry, AppIndex
+from ..brain.fastpath import mode_key
 from ..brain.llm import GeminiProvider, LLMError
 from ..brain.orchestrator import Orchestrator
-from ..config import APP_VERSION, local_model_dir
+from ..config import APP_VERSION, data_dir, local_model_dir
 from ..core import updater
 from ..core.executor import Step
 from ..core.permissions import PermissionManager
@@ -25,12 +26,15 @@ from ..core.secrets import SecretStore
 from ..core.storage import Storage
 from ..core.tools import Permission
 from ..i18n import strings_for, tr
+from ..system import modes as modes_mod
+from ..system.windows import list_screens
 from ..system.win import foreground_is_fullscreen
 from ..voice import speech_pack
 from ..voice.audio_input import EndpointConfig, MicRecorder, list_input_devices
 from ..voice.hotkey import MOD_ALT, MOD_CONTROL, MOD_SHIFT, MOD_WIN, GlobalHotkey, HotkeyError, combo_name
 from ..voice.stt import SpeechToText, has_cuda, pick_model
 from ..voice.tts import TextToSpeech
+from .icons import make_icon
 
 log = logging.getLogger(__name__)
 
@@ -81,6 +85,8 @@ class Backend(QObject):
     toastRequested = Signal(str)
     showDashboardRequested = Signal()
     quitRequested = Signal()
+    modesChanged = Signal()
+    iconsChanged = Signal()
     _post = Signal(object)
 
     def __init__(self, storage: Storage, secrets: SecretStore, app_index: AppIndex,
@@ -109,6 +115,10 @@ class Backend(QObject):
         self._reduced = storage.get("ui.animations") == "reduced"
         self._apps: list[dict] = []
         self._mics: list[dict] = []
+        self._screens: list[dict] = []
+        self._mode_apps: list[dict] = []
+        self._mode_icons: dict[str, str] = {}
+        self._modes_reading = False
         self._dashboard_active = False
         self._gaming = False             # a full-screen window was in front when the command began
         self._by_shortcut = False        # the running command was started with the global shortcut
@@ -180,6 +190,7 @@ class Backend(QObject):
         return TextToSpeech(self.storage.get("tts.voice_ar"), self.storage.get("tts.voice_en"),
                             self.storage.get("tts.rate"))
 
+    @Slot(str)
     def toast(self, text: str) -> None:
         self.toastRequested.emit(text)
 
@@ -269,7 +280,93 @@ class Backend(QObject):
         self.app_index.set_aliases(self.storage.aliases())
         self.app_index.scan()
         apps = [e.to_dict() for e in self.app_index.entries]
-        self._ui(lambda: (setattr(self, "_apps", apps), self.listsChanged.emit()))
+        self._ui(lambda: (setattr(self, "_apps", apps), self.listsChanged.emit(), self.refreshModes()))
+
+    # ------------------------------------------------------------- modes ---
+    @Slot()
+    def refreshModes(self) -> None:
+        """The screens and what is running now: read when the Modes page comes into view."""
+        if self._modes_reading:
+            return
+        self._modes_reading = True
+
+        def run() -> None:
+            screens, apps = self._screens, self._mode_apps
+            try:
+                screens = [{"number": i + 1, "rect": list(s.rect), "primary": s.primary}
+                           for i, s in enumerate(list_screens())]
+                apps = modes_mod.list_apps(self.app_index.entries)
+            except Exception:
+                log.exception("could not read the screens and apps")
+            self._ui(lambda: self._show_modes(screens, apps))
+            try:
+                self._make_icons(apps)
+            except Exception:
+                log.exception("could not make the icons")
+            self._ui(lambda: setattr(self, "_modes_reading", False))
+        threading.Thread(target=run, name="modes", daemon=True).start()
+
+    def _show_modes(self, screens: list, apps: list) -> None:
+        if (screens, apps) != (self._screens, self._mode_apps):
+            self._screens, self._mode_apps = screens, apps
+            self.modesChanged.emit()
+
+    def _make_icons(self, apps: list) -> None:
+        """In the reading thread; the first time takes some seconds, so they appear in batches."""
+        folder = data_dir() / "icons"
+        folder.mkdir(exist_ok=True)
+        icons, shown = dict(self._mode_icons), time.monotonic()
+        entries = {(e.kind, e.target): e for e in self.app_index.entries}
+
+        def show() -> None:
+            now = dict(icons)
+            self._ui(lambda: (setattr(self, "_mode_icons", now), self.iconsChanged.emit()))
+
+        for a in apps:
+            key = f"{a['kind']}|{a['target']}"
+            if key in icons or self._quit.is_set():
+                continue
+            entry = entries.get((a["kind"], a["target"])) or AppEntry(a["app"], a["kind"], a["target"])
+            icons[key] = make_icon(entry, folder)
+            if time.monotonic() - shown > 0.7:
+                show()
+                shown = time.monotonic()
+        if icons != self._mode_icons:
+            show()
+
+    @Slot(int, float, float, result="QVariantList")
+    def modeTiles(self, n: int, w: float, h: float) -> list:
+        return modes_mod.tiles(n, w, h)
+
+    @Slot("QVariantMap", result=str)
+    def saveMode(self, raw: dict) -> str:
+        """The saved mode's id, or '' (the reason is shown)."""
+        saved = list(self.storage.get("modes") or [])
+        try:
+            mode = modes_mod.clean(raw)
+            if any(m["id"] != mode["id"] and mode_key(m["name"]) == mode_key(mode["name"]) for m in saved):
+                raise ValueError("taken")
+        except ValueError as exc:
+            why = {"name": "mode.need_name", "empty": "mode.need_apps", "taken": "mode.taken"}.get(str(exc), "err.internal")
+            self.toast(tr(self._lang, why))
+            return ""
+        at = next((i for i, m in enumerate(saved) if m["id"] == mode["id"]), len(saved))
+        saved[at:at + 1] = [mode]
+        self.storage.set("modes", saved)
+        self.modesChanged.emit()
+        self.toast(tr(self._lang, "mode.saved").replace("{name}", mode["name"]))
+        return mode["id"]
+
+    @Slot(str)
+    def deleteMode(self, ident: str) -> None:
+        self.storage.set("modes", [m for m in self.storage.get("modes") or [] if m["id"] != ident])
+        self.modesChanged.emit()
+
+    @Slot(str)
+    def runMode(self, ident: str) -> None:
+        mode = next((m for m in self.storage.get("modes") or [] if m["id"] == ident), None)
+        if mode:
+            self.submitText(f"شغل وضع {mode['name']}" if self._lang == "ar" else f"run {mode['name']} mode")
 
     # ------------------------------------------------------------ hotkey ---
     def apply_hotkey(self, combo: str, save: bool = True) -> bool:
@@ -1068,6 +1165,10 @@ class Backend(QObject):
     reducedMotion = Property(bool, _g("reduced"), notify=changed)
     apps = Property("QVariantList", _g("apps"), notify=listsChanged)
     mics = Property("QVariantList", _g("mics"), notify=listsChanged)
+    modes = Property("QVariantList", lambda self: self.storage.get("modes") or [], notify=modesChanged)
+    screens = Property("QVariantList", _g("screens"), notify=modesChanged)
+    modeIcons = Property("QVariantMap", _g("mode_icons"), notify=iconsChanged)
+    modeApps = Property("QVariantList", _g("mode_apps"), notify=modesChanged)
     language = Property(str, _g("lang"), notify=settingsChanged)
     t = Property("QVariantMap", _g("t"), notify=settingsChanged)
 

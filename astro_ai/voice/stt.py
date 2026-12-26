@@ -20,7 +20,7 @@ AUTO = "auto"
 PROMPTS = {
     "ar": ("أوامر صوتية للكمبيوتر باللهجة السعودية: طف البي سي. اكتم المايك، شيل كتم المايك، فك الميوت، سو ديفن. "
            "ادخل روم الديوانية، اطلع من الروم. افتح سكرين شير، قفل الشير. قصّر الصوت، علّ الصوت. سكّر Chrome. "
-           "افتح Discord، Steam، YouTube. غيّر الإضاءة بنفسجي، المراوح، الرامات، حط ثيم كوزي. "
+           "افتح Discord، Steam، YouTube. غيّر الإضاءة بنفسجي، المراوح، الرامات، حط ثيم كوزي. شغل وضع القيمنق. "
            "انقل البرنامج للشاشة الثانية. وقف الأغنية."),
     "en": ("Voice commands for the PC: open Steam. Mute my mic. Turn off the lights. Move Discord to the second "
            "screen. Pause YouTube. Set the volume to 40."),

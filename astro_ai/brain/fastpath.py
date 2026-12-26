@@ -234,6 +234,40 @@ def _theme(text: str, custom: dict) -> ToolCall | None:
     return ToolCall(None, "rgb_apply_theme", {"name": hit}) if hit else None
 
 
+_RUN = r"(?:شغل|شغلي|فعل|فعلي|افتح|حط|حطي|حول|حولي|سو|سوي|جهز|جهزي|ابدا|ادخل|طبق|خلنا|خل|start|run|open|activate|enable|switch to|turn on)"
+_MODE_WORD = r"(?:ل|ال|لل)?(?:وضعيه|وضعي|وضع|مود|mode)"
+
+
+def mode_key(name: str) -> str:
+    """'وضع المونتاج' and 'مونتاج' are the same name."""
+    return " ".join(_bare(w) for w in re.sub(rf"^{_MODE_WORD} ", "", _fold(name)).split())
+
+
+def _mode(text: str, modes: list[str], index=None, plain: bool = False) -> ToolCall | None:
+    """A mode the user saved: 'شغل وضع المونتاج', a little misheard too. plain: only its name, 'مونتاج'."""
+    if not modes:
+        return None
+
+    names = {mode_key(m): m for m in modes}
+    if plain:
+        m = re.fullmatch(rf"(?:({_RUN}) )?(.+)", text)
+        hit = names.get(mode_key(m.group(2)))
+        if hit and m.group(1) and _installed(m.group(2), index):
+            return None                    # "افتح ديسكورد" is the app, whatever the modes are called
+        return ToolCall(None, "run_mode", {"name": hit}) if hit else None
+    m = re.fullmatch(rf"(?:{_RUN} )?(?:(?:لي|علي|الي|the|my) )*{_MODE_WORD} (.+)", text) \
+        or re.fullmatch(rf"(?:{_RUN} )?(?:the |my )?(.+) mode", text)
+    if not m:
+        return None
+    want = mode_key(m.group(1))
+    if want in names:
+        return ToolCall(None, "run_mode", {"name": names[want]})
+    near = sorted(((fuzz.ratio(_sound(want), _sound(k)), v) for k, v in names.items()), reverse=True)
+    if near[0][0] >= 80 and (len(near) == 1 or near[0][0] - near[1][0] >= 10):
+        return ToolCall(None, "run_mode", {"name": near[0][1]})
+    return None
+
+
 def _move(text: str, index) -> ToolCall | None:
     """'انقل ديسكورد للشاشة الثانية', 'حط هذا البرنامج في الشاشه اليمين'."""
     m = re.fullmatch(_MOVE + r" (.+?) (?:(?:الي|علي|في|ل|to|on) )?(?:لل|ال|ل)?شاشه (?:رقم )?(.+)", text) \
@@ -469,7 +503,7 @@ def _sounds_like(text: str) -> ToolCall | None:
     return ToolCall(None, top[0][1], dict(top[0][2]))
 
 
-def understand(text: str, index=None, custom_themes: dict | None = None) -> ToolCall | None:
+def understand(text: str, index=None, custom_themes: dict | None = None, modes: list[str] | None = None) -> ToolCall | None:
     """One certain tool call for a simple command, or None (ask the AI)."""
     if "?" in text or "؟" in text:
         return None
@@ -482,6 +516,8 @@ def understand(text: str, index=None, custom_themes: dict | None = None) -> Tool
     t = re.sub(r" (عني|عنا)\b", "", t)
     t = re.sub(r"(ال)?ار جي بي|آر جي بي", "اضاءه", t)
     t = re.sub(r"(ال)?(اضاءه|الوان|لون|انوار) (حقت |حق )?(ال)?(بي سي|جهاز|كمبيوتر)", "اضاءه", t)
+    if call := _mode(t, modes or []):
+        return call
     words = [w for w in t.split() if w not in _FILLER]
     t = " ".join(words)
     if not words:
@@ -492,6 +528,8 @@ def understand(text: str, index=None, custom_themes: dict | None = None) -> Tool
         for rx, name, args in _WHOLE_RE:
             if rx.fullmatch(sentence) and (sentence == t or name.startswith("discord")):
                 return ToolCall(None, name, dict(args))
+    if call := _mode(t, modes or [], index) or _mode(t, modes or [], index, plain=True):
+        return call
     call = (_volume(t, index) or _theme(t, custom_themes or {}) or _lighting(words) or _move(t, index)
             or _discord_with_name(t, text, index) or _last(t) or _playlist(t) or _youtube(t) or _search(t) or _window(t, index) or _close(t, index)
             or _launch(t, index) or _site(t))

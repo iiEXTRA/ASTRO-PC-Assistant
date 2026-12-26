@@ -120,6 +120,7 @@ def main() -> int:
     from .i18n import tr
     from .rgb.engine import LightingEngine
     from .rgb.tools import register_rgb_tools
+    from .system.modes import register_mode_tools
     from .system.tools import register_system_tools
     from .ui.bridge import Backend
 
@@ -153,6 +154,7 @@ def main() -> int:
     registry = ToolRegistry()
     register_app_tools(registry, index)
     register_system_tools(registry, index)
+    register_mode_tools(registry, index, storage)
     lights = LightingEngine(load=lambda: storage.get("rgb.state"),
                             save=lambda st: storage.set("rgb.state", st),
                             restricted=bool(storage.get("rgb.restricted")),
@@ -178,12 +180,17 @@ def main() -> int:
                 "none": "Their fans have no lights."}[lights.kind_of_fans]
         return "Lights ASTRO controls on this PC: " + (", ".join(what) or "none found yet") + ". " + fans
 
+    def modes_context() -> str:
+        names = [m["name"] for m in storage.get("modes") or []]
+        return "\nThe user's saved modes for run_mode: " + ", ".join(names) + "." if names else ""
+
     orchestrator = Orchestrator(provider_factory, executor,
                                 max_steps=int(storage.get("ai.max_steps")),
                                 history_turns=int(storage.get("ai.history_turns")),
                                 quick_replies=bool(storage.get("ai.quick_replies")),
-                                local=lambda text: understand(text, index, storage.get("rgb.themes") or {}),
-                                context=lights_context)
+                                local=lambda text: understand(text, index, storage.get("rgb.themes") or {},
+                                                              [m["name"] for m in storage.get("modes") or []]),
+                                context=lambda: lights_context() + modes_context())
     backend = Backend(storage, secrets, index, orchestrator, permissions)
     backend.lights = lights
     lights.on_change = backend.lights_changed

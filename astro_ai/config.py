@@ -88,6 +88,7 @@ DEFAULTS: dict[str, object] = {
     "rgb.enabled": True,
     "rgb.listen_pulse": True,         # purple breathing while ASTRO listens/thinks
     "rgb.state": None,                # last lighting, restored at start
+    "modes": [],                      # saved on the Modes page: which app goes on which screen
     "rgb.themes": {},                 # themes the user saved by voice
     "rgb.theme": None,
     "rgb.restricted": False,          # True: only the RAM and the Lian Li hub, never the motherboard

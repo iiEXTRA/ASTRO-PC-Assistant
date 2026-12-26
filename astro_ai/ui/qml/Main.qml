@@ -16,6 +16,7 @@ Window {
     onClosing: (close) => { close.accepted = false; win.hide() }   // X hides to tray
 
     property int page: 0
+    readonly property var pages: ["home", "conversation", "devices", "modes", "profiles", "settings", "founder"]
     readonly property bool compact: width < 1180     // small window: icons only on the side
     readonly property var t: backend.t
 
@@ -23,6 +24,7 @@ Window {
         home: "M3 11 L12 4 L21 11 V20 A1 1 0 0 1 20 21 H15 V15 H9 V21 H4 A1 1 0 0 1 3 20 Z",
         chat: "M21 12 A8 8 0 0 1 9.4 19.1 L4 20 L5 15.4 A8 8 0 1 1 21 12 Z",
         devices: "M4 4 H10 V10 H4 Z M14 4 H20 V10 H14 Z M4 14 H10 V20 H4 Z M14 14 H20 V20 H14 Z",
+        modes: "M3 5 H14 V13 H3 Z M17 5 H21 V13 H17 Z M6.5 17 H10.5 M8.5 13 V17 M3 20.5 H21",
         profiles: "M9 18 H15 M10 21 H14 M12 3 A6 6 0 0 1 15.6 13.8 C15 14.4 14.8 15 14.8 15.6 H9.2 C9.2 15 9 14.4 8.4 13.8 A6 6 0 0 1 12 3 Z",
         settings: "M12 9 A3 3 0 1 0 12 15 A3 3 0 1 0 12 9 Z M12 2 V5 M12 19 V22 M2 12 H5 M19 12 H22 M4.9 4.9 L7 7 M17 17 L19.1 19.1 M4.9 19.1 L7 17 M17 7 L19.1 4.9",
         founder: "M4.5 19.5 H19.5 M5 16 L3.5 7.5 L8.5 11 L12 5 L15.5 11 L20.5 7.5 L19 16 Z",
@@ -63,7 +65,7 @@ Window {
                                font.family: Theme.latinHead; font.pixelSize: 21; font.weight: Font.Bold; font.letterSpacing: 2 }
                     }
                     Repeater {
-                        model: ["home", "conversation", "devices", "profiles", "settings", "founder"]
+                        model: win.pages
                         delegate: NavButton {
                             required property string modelData
                             required property int index
@@ -81,7 +83,7 @@ Window {
                         visible: backend.updateState === "available" && !win.compact
                         primary: true
                         text: win.t["upd.available"] + " " + backend.updateVersion
-                        onClicked: win.page = 4
+                        onClicked: win.page = win.pages.indexOf("settings")
                     }
                     Status { dotColor: Theme.stateColor(backend.state === "idle" ? "done" : backend.state); pulsing: backend.busy
                              label: win.t["state." + backend.state] || "" }
@@ -110,7 +112,7 @@ Window {
                     Text {
                         anchors.left: parent.left; anchors.leftMargin: 32
                         anchors.bottom: parent.bottom; anchors.bottomMargin: 6
-                        text: win.t["nav." + ["home", "conversation", "devices", "profiles", "settings", "founder"][win.page]]
+                        text: win.t["nav." + win.pages[win.page]]
                         color: Theme.text; font.family: Theme.headFont; font.pixelSize: 24; font.weight: Font.Bold
                     }
                     Row {
@@ -134,6 +136,7 @@ Window {
                     HomePage { onShowConversation: win.page = 1 }
                     ConversationPage {}
                     DevicesPage {}
+                    ModesPage {}
                     ProfilesPage {}
                     SettingsPage {}
                     FounderPage {}

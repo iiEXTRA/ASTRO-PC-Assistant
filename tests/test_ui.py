@@ -7,7 +7,7 @@ os.environ.setdefault("QT_QUICK_CONTROLS_STYLE", "Basic")
 
 import pytest
 import PySide6.QtQuick  # noqa: F401 - windows arrive as QQuickWindow
-from PySide6.QtCore import QEvent, QObject, Qt, QUrl
+from PySide6.QtCore import QEvent, QObject, QPoint, QPointF, Qt, QUrl
 from PySide6.QtGui import QKeyEvent
 from PySide6.QtQml import QQmlApplicationEngine
 from PySide6.QtTest import QTest
@@ -55,6 +55,7 @@ def ui(monkeypatch, tmp_path):
     b = bridge.Backend(storage, SecretStore(storage), AppIndex(),
                        Orchestrator(lambda: None, Executor(ToolRegistry(), perms, storage)), perms)
     b.lights = LightingEngine(port=6799)
+    monkeypatch.setattr(bridge, "data_dir", lambda: tmp_path)
     monkeypatch.setattr(b, "_start_voice", lambda: b._begin("listening"))
     b.apply_hotkey(storage.get("hotkey.combo"), save=False)
     engine, warnings = QQmlApplicationEngine(), []
@@ -166,7 +167,7 @@ def test_every_page_opens_without_warnings(ui, lang):
     b, main, _o, warnings = ui
     b.setLanguage(lang)
     main.show()
-    for page in range(6):
+    for page in range(7):
         main.setProperty("page", page)
         QTest.qWait(60)
     assert not warnings
@@ -175,8 +176,89 @@ def test_every_page_opens_without_warnings(ui, lang):
 def test_founder_page_names_the_owner_and_links_to_them(ui):
     _b, main, _o, warnings = ui
     main.show()
-    main.setProperty("page", 5)
+    main.setProperty("page", 6)
     QTest.qWait(80)
     links = {n: main.findChild(QObject, n).property("url") for n in ("tiktok", "instagram")}
     assert links == {"tiktok": "https://www.tiktok.com/@u.exz", "instagram": "https://www.instagram.com/u_exz"}
+    assert not warnings
+
+
+SCREENS = [{"number": 1, "rect": [0, 0, 1920, 1080], "primary": True}, {"number": 2, "rect": [1920, 0, 3000, 1920], "primary": False},
+           {"number": 3, "rect": [0, 1080, 1920, 2160], "primary": False}]
+APPS = [{"app": n, "kind": "lnk", "target": n, "running": i == 0} for i, n in enumerate(("Browser", "Editor", "Chat"))]
+
+
+def modes_page(b, main, monkeypatch, lang="ar"):
+    monkeypatch.setattr(b, "refreshModes", lambda: None)
+    b.setLanguage(lang)
+    b._show_modes(SCREENS, APPS)
+    main.show()
+    main.setProperty("page", 3)
+    QTest.qWait(250)
+    return main.findChild(QObject, "modeMap").parentItem().parentItem().parentItem().parentItem()
+
+
+def drag(main, start, end):
+    left, none = Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier
+    QTest.mousePress(main, left, none, start)
+    for k in range(1, 6):
+        QTest.mouseMove(main, start + (end - start) * k / 5)
+        QTest.qWait(10)
+    QTest.mouseRelease(main, left, none, end)
+    QTest.qWait(60)
+
+
+def row_of(main, i):
+    """The middle of an app in the list: 0 = 'Browser' under 'running', then the title 'not running'."""
+    y = 38 + 24 if i == 0 else 38 + 48 + 38 + 48 * (i - 1) + 24
+    return main.findChild(QObject, "modeApps").mapToScene(QPointF(120, y)).toPoint()
+
+
+def on_screen(main, page, n, dx=0.5, dy=0.5):
+    r = page.screenRect(n).toVariant() if hasattr(page.screenRect(n), "toVariant") else page.screenRect(n)
+    p = main.findChild(QObject, "modeMap").mapToScene(QPointF(r.x() + r.width() * dx, r.y() + r.height() * dy))
+    return p.toPoint()
+
+
+def items(page):
+    d = page.property("draft")
+    d = d.toVariant() if hasattr(d, "toVariant") else d
+    return [(i["app"], int(i["screen"])) for i in d["items"]]
+
+
+@pytest.mark.parametrize("lang", ["ar", "en"])
+def test_a_mode_is_made_by_dragging_apps_to_screens(ui, monkeypatch, lang):
+    b, main, _o, warnings = ui
+    page = modes_page(b, main, monkeypatch, lang)
+    drag(main, row_of(main, 1), on_screen(main, page, 0))
+    drag(main, row_of(main, 0), on_screen(main, page, 1))
+    drag(main, row_of(main, 2), on_screen(main, page, 2))
+    assert items(page) == [("Editor", 1), ("Browser", 2), ("Chat", 3)]
+    drag(main, on_screen(main, page, 2), on_screen(main, page, 0, 0.1))        # from one screen to the left of another
+    assert items(page) == [("Browser", 2), ("Chat", 1), ("Editor", 1)]
+    drag(main, on_screen(main, page, 1), row_of(main, 2))                      # off the screens: out of the mode
+    assert items(page) == [("Chat", 1), ("Editor", 1)]
+    page.save()
+    assert b.modes == []                 # no name yet
+    page.put({"name": "Work"})
+    page.save()
+    assert [(m["name"], [i["app"] for i in m["items"]]) for m in b.modes] == [("Work", ["Chat", "Editor"])]
+    assert not page.property("dirty")
+    page.removeMode()
+    assert b.modes == [] and items(page) == []
+    assert not warnings
+
+
+def test_unsaved_changes_wait_when_another_mode_is_opened(ui, monkeypatch):
+    b, main, _o, warnings = ui
+    it = {"app": "Chat", "kind": "lnk", "target": "Chat", "screen": 4, "rect": [-1920, 0, 0, 1080]}      # an unplugged screen
+    one, two = (b.saveMode({"name": n, "items": [it]}) for n in ("one", "two"))
+    assert one and two and not b.saveMode({"name": "One", "items": [it]})
+    page = modes_page(b, main, monkeypatch)
+    page.open(b.modes[0])
+    drag(main, row_of(main, 1), on_screen(main, page, 0))
+    page.open(b.modes[1])
+    assert items(page) == [("Chat", 4)]
+    page.open(b.modes[0])
+    assert items(page) == [("Chat", 4), ("Editor", 1)] and page.property("dirty")
     assert not warnings

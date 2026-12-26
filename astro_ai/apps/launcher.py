@@ -64,6 +64,9 @@ def entry_owns_path(entry: AppEntry, path: str) -> bool:
     # ...\Discord\app-1.0.9271\Discord.exe. Same file name under the stub's folder counts.
     if exe and path.startswith(os.path.dirname(exe) + os.sep) and os.path.basename(path) == os.path.basename(exe):
         return True
+    # the same apps when the shortcut points at their updater: ...\Discord\Update.exe --processStart Discord.exe
+    if exe and os.path.basename(exe) == "update.exe" and path.startswith(os.path.dirname(exe) + os.sep + "app-"):
+        return True
     return False
 
 
@@ -75,7 +78,7 @@ def _start(entry: AppEntry) -> None:
         subprocess.Popen(["explorer.exe", f"shell:AppsFolder\\{entry.target}"], creationflags=flags)
     elif entry.kind == "steam":
         os.startfile(f"steam://rungameid/{int(entry.target)}")
-    elif entry.kind == "epic":
+    elif entry.kind in ("epic", "exe"):     # exe: a program the user picked while it was open
         os.startfile(entry.target)
     else:
         raise ValueError(f"unknown app kind {entry.kind}")

@@ -17,3 +17,4 @@ FanTypeDialog 1.0 FanTypeDialog.qml
 CommandBar 1.0 CommandBar.qml
 Segmented 1.0 Segmented.qml
 LedName 1.0 LedName.qml
+AppIcon 1.0 AppIcon.qml

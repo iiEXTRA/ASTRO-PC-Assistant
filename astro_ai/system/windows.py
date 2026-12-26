@@ -282,6 +282,95 @@ def move_to_screen(hwnd: int, target: Screen, screens: list[Screen]) -> bool:
     return False
 
 
+def is_main_window(hwnd: int) -> bool:
+    """A real app window: it can be resized, or it fills its screen (a game). Splash pictures do neither."""
+    import win32con
+    import win32gui
+
+    if win32gui.GetWindowLong(hwnd, win32con.GWL_STYLE) & win32con.WS_THICKFRAME:
+        return True
+    s = screen_of(hwnd, list_screens())
+    return s is not None and tuple(win32gui.GetWindowRect(hwnd)) == s.rect
+
+
+def lift(hwnd: int) -> None:
+    """Above the other windows without taking the keyboard from the app in use."""
+    import win32con
+    import win32gui
+
+    if win32gui.GetWindowLong(hwnd, win32con.GWL_EXSTYLE) & win32con.WS_EX_TOPMOST:
+        return
+    flags = win32con.SWP_NOMOVE | win32con.SWP_NOSIZE | win32con.SWP_NOACTIVATE
+    for where in (win32con.HWND_TOPMOST, win32con.HWND_NOTOPMOST):
+        win32gui.SetWindowPos(hwnd, where, 0, 0, 0, 0, flags)
+
+
+def _seen_rect(hwnd: int) -> Rect:
+    """The window as it looks, without the invisible borders Windows adds."""
+    import win32gui
+
+    r = wt.RECT()
+    if ctypes.windll.dwmapi.DwmGetWindowAttribute(wt.HWND(hwnd), 9, ctypes.byref(r), ctypes.sizeof(r)) != 0:
+        return win32gui.GetWindowRect(hwnd)
+    return r.left, r.top, r.right, r.bottom
+
+
+def place(hwnd: int, target: Screen, screens: list[Screen], area: Rect | None = None, raise_: bool = True) -> bool:
+    """Show a window on a screen: filling it, or exactly in `area`. Does nothing to one already there."""
+    import win32con
+    import win32gui
+
+    def zoomed() -> bool:
+        return win32gui.GetWindowPlacement(hwnd)[1] == win32con.SW_SHOWMAXIMIZED
+
+    def there() -> bool:
+        if win32gui.IsIconic(hwnd) or screen_of(hwnd, screens) is not target:
+            return False
+        if area is None:
+            return zoomed() or tuple(win32gui.GetWindowRect(hwnd)) == target.rect or not can_fill
+        return not zoomed() and all(abs(a - b) <= 2 for a, b in zip(_seen_rect(hwnd), area))
+
+    can_fill = bool(win32gui.GetWindowLong(hwnd, win32con.GWL_STYLE) & win32con.WS_MAXIMIZEBOX)
+    if there():
+        if raise_:
+            lift(hwnd)
+        return True
+    if win32gui.IsIconic(hwnd) or zoomed():
+        win32gui.ShowWindow(hwnd, win32con.SW_SHOWNOACTIVATE)      # its normal size, without the focus
+        time.sleep(0.15)
+    flags = win32con.SWP_NOZORDER | win32con.SWP_NOACTIVATE
+    if area is None:
+        here = screen_of(hwnd, screens) or screens[0]
+        rect = tuple(win32gui.GetWindowRect(hwnd))
+        if rect == here.rect:                                      # a borderless game: the whole of the other screen
+            l, t, r, b = target.rect
+            goal = l, t, r - l, b - t
+        else:
+            goal = fit_rect(rect, here.work, target.work)
+        for _ in range(2):                                         # another scale: the app resizes itself once
+            win32gui.SetWindowPos(hwnd, 0, *goal, flags)
+            time.sleep(0.08)
+        if can_fill and rect != here.rect:
+            win32gui.ShowWindow(hwnd, win32con.SW_MAXIMIZE)
+    else:
+        l, t, r, b = area
+        win32gui.SetWindowPos(hwnd, 0, l, t, r - l, b - t, flags)
+        time.sleep(0.08)
+        for _ in range(2):
+            o, s = win32gui.GetWindowRect(hwnd), _seen_rect(hwnd)
+            x, y = l - (s[0] - o[0]), t - (s[1] - o[1])
+            win32gui.SetWindowPos(hwnd, 0, x, y, r + (o[2] - s[2]) - x, b + (o[3] - s[3]) - y, flags)
+            time.sleep(0.08)
+    lift(hwnd)
+    deadline = time.time() + 1.0
+    while time.time() < deadline:
+        if there():
+            return True
+        time.sleep(0.05)
+    # some apps have a smallest size, so they cannot be exactly as asked: on the right screen is what counts
+    return area is not None and screen_of(hwnd, screens) is target
+
+
 def front_window(wins: list[Win]) -> Win | None:
     """The window the user is looking at ('this app'); ASTRO's own windows do not count."""
     import win32gui
