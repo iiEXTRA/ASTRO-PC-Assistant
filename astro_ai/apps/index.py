@@ -232,6 +232,11 @@ def epic_installs() -> list[dict]:
     return [g for g in out if not (g["app"] in seen or seen.add(g["app"]))]
 
 
+def epic_starts_after_update() -> bool:
+    """The new launcher opens the game by itself once the update it was waiting for is in."""
+    return (_epic2_dir() / "installations.jsonl").is_file()
+
+
 def scan_epic() -> list[AppEntry]:
     entries = []
     for g in epic_installs():

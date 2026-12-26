@@ -11,7 +11,7 @@ from pathlib import Path
 import psutil
 
 from ..core.tools import ToolContext, ToolResult
-from .index import AppEntry, normalize, update_state
+from .index import AppEntry, epic_starts_after_update, normalize, update_state
 
 log = logging.getLogger(__name__)
 
@@ -90,13 +90,14 @@ def _start(entry: AppEntry) -> None:
 def _updating(entry: AppEntry, percent: int) -> ToolResult:
     ar, en = STORES[entry.kind]
     name = re.sub("[®™©]", "", entry.name).strip()
+    alone = entry.kind == "epic" and epic_starts_after_update()
     log.info("launch: %s needs an update first (%s%%)", name, percent)
     return ToolResult(True, f"'{name}' is not running yet: it needs an update first, {en} was asked to install it",
                       verified=None, data={"app": entry.name, "update_needed": True},
                       said={"ar": f"{name} عليها تحديث، و{ar} ما يشغلها قبل ما يخلص."
-                                  + (f" نزل منه {percent}%." if percent > 0 else "") + " إذا خلص قول لي أشغلها.",
+                                  + (f" نزل منه {percent}%." if percent > 0 else "") + (" إذا خلص بتفتح لحالها." if alone else " إذا خلص قول لي أشغلها."),
                             "en": f"{name} needs an update, and {en} will not start it before that."
-                                  + (f" {percent}% is downloaded." if percent > 0 else "") + " Ask me again when it is done."})
+                                  + (f" {percent}% is downloaded." if percent > 0 else "") + (" It opens by itself when that is done." if alone else " Ask me again when it is done.")})
 
 
 def launch(entry: AppEntry, ctx: ToolContext) -> ToolResult:

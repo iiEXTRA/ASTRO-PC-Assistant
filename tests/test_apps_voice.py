@@ -202,6 +202,9 @@ def test_a_game_that_needs_an_update_is_answered_at_once(monkeypatch):
     t = time.monotonic()
     r = launcher.launch(e, ctx)
     assert started == ["Some Game™"] and time.monotonic() - t < 0.2      # asked for, so the store updates it
+    assert "Ask me again" in r.said["en"]
+    monkeypatch.setattr(launcher, "epic_starts_after_update", lambda: True)
+    assert "opens by itself" in launcher._updating(AppEntry("E", "epic", "x"), -1).said["en"]
     assert r.verified is None and "47%" in r.said["ar"] and "Some Game " in r.said["en"]
     monkeypatch.setattr(launcher, "update_state", lambda e: None)
     r = launcher.launch(e, ctx)
