@@ -90,7 +90,7 @@ def test_last_video_plays_exactly_that_one(ask):
 def test_last_song_and_nothing_found(ask):
     run, opened, _o = ask
     r = run("شغل اخر اغنية سمعتها في يوتيوب ميوزك")
-    assert opened == ["https://music.youtube.com/watch?v=SSSSSSSSSSS"] and "قبل 3 أشهر" in r.reply
+    assert opened == ["https://music.youtube.com/watch?v=SSSSSSSSSSS&list=RD1"] and "قبل 3 أشهر" in r.reply
     r = run("شغل اخر شورت شفته")
     assert r.status == "failed" and "ما لقيت" in r.reply and len(opened) == 1
 
@@ -173,3 +173,89 @@ def test_browser_sentences(text, name, args):
                                   "شغل آخر مقطع", "ابحث عن سعر الذهب", "شغل آخر اغنية"])
 def test_unsure_browser_sentences_go_to_the_ai(text):
     assert understand(text) is None
+
+
+# ---------------- playlists ----------------
+def _list(lid, title, owner):
+    return {"lockupViewModel": {"contentType": "LOCKUP_CONTENT_TYPE_PLAYLIST", "contentId": lid, "metadata": {
+        "lockupMetadataViewModel": {"title": {"content": title}, "metadata": {"rows": [
+            {"metadataParts": [{"text": {"content": owner}}, {"text": {"content": "قائمة تشغيل"}}]}]}}}}}
+
+
+def test_playlist_fits_the_words():
+    found = youtube.parse_playlists({"x": [_list("PL1", "حكاية لوفي", "انمي"), _list("PL2", "Lofi House", "Lofi Girl")]})
+    assert [(p.id, p.owner) for p in found] == [("PL1", "انمي"), ("PL2", "Lofi Girl")]
+    assert youtube.best_playlist("lofi", found).id == "PL2"
+    assert youtube.best_playlist("xyz", found).id == "PL1" and youtube.best_playlist("xyz", found, 60) is None
+
+
+@pytest.fixture
+def lists(ask, monkeypatch):
+    run, opened, o = ask
+    now = time.time()
+    seen = [history.Visit("MMMMMMMMMMM", "", now, "list", "RDabc"), history.Visit("KKKKKKKKKKK", "روقان", now, "list", "PLmine"),
+            history.Visit("WWWWWWWWWWW", "", now, "list", "WL")]
+    monkeypatch.setattr(history, "lists_played", lambda music=False: seen)
+    monkeypatch.setattr(youtube, "search_playlist", lambda q: youtube.Playlist("PLfound", "بودكاست فنجان", "ثمانية"))
+    monkeypatch.setattr(youtube, "playlist_videos", lambda lid: [youtube.Video(c * 11, c) for c in "abc"])
+    monkeypatch.setattr(youtube, "playlist_title", lambda lid: "")
+    return run, opened, seen, o
+
+
+@pytest.mark.parametrize("text,url,reply", [
+    ("شغل قائمة بودكاست فنجان", "https://www.youtube.com/watch?v=aaaaaaaaaaa&list=PLfound", "تم، شغلت قائمة «بودكاست فنجان» من ثمانية."),
+    ("شغل قائمة بودكاست فنجان في يوتيوب ميوزك", "https://music.youtube.com/watch?v=aaaaaaaaaaa&list=PLfound", None),
+    ("شغل قائمتي روقان", "https://www.youtube.com/watch?v=aaaaaaaaaaa&list=PLmine", "تم، شغلت قائمة «روقان»."),
+    ("كمل اخر قائمة تشغيل", "https://www.youtube.com/watch?v=KKKKKKKKKKK&list=PLmine", "تم، شغلت قائمة «روقان» من آخر مقطع وقفت عنده."),
+    ("شغل المشاهدة لاحقا", "https://www.youtube.com/watch?v=WWWWWWWWWWW&list=WL", None),
+    ("شغل الميكس", "https://www.youtube.com/watch?v=MMMMMMMMMMM&list=RDabc", "تم، شغلت الميكس من آخر مقطع وقفت عنده."),
+    ("شغل قائمتي الغير موجوده", "https://www.youtube.com/feed/playlists", None),
+    ("شغل المقاطع اللي اعجبتني", "https://www.youtube.com/playlist?list=LL", None),
+])
+def test_playlists(lists, text, url, reply):
+    run, opened, _seen, o = lists
+    r = run(text)
+    assert opened == [url] and (reply is None or r.reply == reply)
+    if "روقان" in r.reply:                  # the user's own list: neither spoken nor told to the AI
+        assert "روقان" not in r.speech and "روقان" not in str([h[1] for h in o._history])
+
+
+def test_shuffled_playlist(lists):
+    run, opened, _seen, _o = lists
+    run("شغل قائمة بودكاست فنجان عشوائي")
+    ids = opened[0].removeprefix("https://www.youtube.com/watch_videos?video_ids=").split(",")
+    assert sorted(ids) == ["a" * 11, "b" * 11, "c" * 11]
+
+
+def test_lists_in_the_history(tmp_path, monkeypatch):
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path / "L"))
+    monkeypatch.setenv("APPDATA", str(tmp_path / "R"))
+    y = "https://www.youtube.com/"
+    _chrome_history(tmp_path / "L/Google/Chrome/User Data/Default/History", [
+        (y + "watch?v=AAAAAAAAAAA&list=PL1&index=4", "a - YouTube", 50), (y + "watch?v=BBBBBBBBBBB&list=PL1", "b - YouTube", 90),
+        (y + "watch?v=CCCCCCCCCCC&list=TLPQabc", "c - YouTube", 10), (y + "playlist?list=PL1", "روقان - YouTube", 99)]).close()
+    assert [(v.list_id, v.video_id, v.title) for v in history.lists_played()] == [("PL1", "A" * 11, "روقان")]
+    assert [(v.video_id[0], v.list_id) for v in history.last_played("video")] == [("C", ""), ("A", "PL1"), ("B", "PL1")]
+
+
+@pytest.mark.parametrize("text", ["افتح قائمة ابدا", "شغل قائمة الدراسة وارفع الصوت", "شغل المقطع الثالث من قائمة فنجان"])
+def test_not_a_simple_playlist_sentence(text):
+    assert understand(text) is None
+
+
+def test_next_inside_the_page_when_windows_cannot(ask, monkeypatch):
+    run, _opened, _o = ask
+    pressed, reach = [], [True]
+    now = web.NowPlaying(app="OperaSoftware.OperaGXWebBrowser.1", title="x", artist="", status="playing")
+    monkeypatch.setattr(web, "can_skip", lambda action: (False, now))
+    monkeypatch.setattr(web, "media_command", lambda action: pytest.fail("Windows cannot do it here"))
+    monkeypatch.setattr(browser, "press_player_button", lambda action, title: pressed.append((action, title)) or reach[0])
+    assert run("المقطع التالي").status == "ok" and pressed == [("next", "x")]
+    reach[0] = False
+    assert "ما قدرت" in run("المقطع السابق").reply
+
+
+def test_says_when_youtube_wants_a_pause(ask, monkeypatch):
+    run, opened, _o = ask
+    monkeypatch.setattr(youtube, "_get", lambda *a: (_ for _ in ()).throw(youtube.Busy()))
+    assert "مؤقت" in run("شغل اخر مقطع لفالكنز").reply and not opened

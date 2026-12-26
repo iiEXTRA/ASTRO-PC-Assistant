@@ -186,6 +186,17 @@ def media_command(action: str) -> tuple[NowPlaying, NowPlaying] | None:
     return asyncio.run(run())
 
 
+def can_skip(action: str) -> tuple[bool, NowPlaying] | None:
+    """Whether the current player lets Windows go to the next / previous one."""
+    async def run():
+        s = (await _manager()).get_current_session()
+        if s is None:
+            return None
+        c = s.get_playback_info().controls
+        return bool(c.is_next_enabled if action == "next" else c.is_previous_enabled), await _describe(s)
+    return asyncio.run(run())
+
+
 def playing_now() -> set[tuple[str, str]]:
     try:
         return {(np.app, np.title) for np in now_playing() if np.status == "playing"}

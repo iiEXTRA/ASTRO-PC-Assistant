@@ -6,6 +6,7 @@ claims what actually happened.
 from __future__ import annotations
 
 import os
+import random
 import time
 from typing import Any
 
@@ -75,6 +76,9 @@ AR_LABELS = {
     "play_youtube": lambda a: f"يوتيوب: {a.get('query', '')}",
     "play_last": lambda a: {"song": "آخر أغنية سمعتها", "short": "آخر شورت شفته"}.get(a.get("what"), "آخر مقطع شفته"),
     "play_latest": lambda a: f"آخر {_KIND_AR.get(a.get('what'), 'مقطع')} من {a.get('channel', '')}",
+    "play_playlist": lambda a: {"last": "آخر قائمة تشغيل", "watch_later": "المشاهدة لاحقًا", "liked": "المقاطع اللي أعجبتك",
+                                "mix": f"ميكس {a.get('name', '')}".strip()}.get(
+        a.get("which"), f"قائمة {a.get('name') or a.get('channel', '')}"),
     "browser_control": lambda a: _BROWSER_AR.get(a.get("action"), "المتصفح"),
     "media_control": lambda a: _MEDIA_AR.get(a.get("action"), ""),
     "now_playing": lambda a: "وش شغال الحين",
@@ -519,10 +523,10 @@ def register_system_tools(registry: ToolRegistry, index: AppIndex | None = None)
               "service": {"type": "string", "enum": ["youtube", "music"]}},
              ["query"]), play_youtube, lambda a: f"YouTube: {a.get('query', '')}")
 
-    def start_video(video_id: str, title: str, what: str) -> bool:
+    def start_video(video_id: str, title: str, what: str, list_id: str = "") -> bool:
         base = {"song": "https://music.youtube.com/watch?v=", "short": "https://www.youtube.com/shorts/"}
         before = web.playing_now()
-        web.open_url(base.get(what, "https://www.youtube.com/watch?v=") + video_id)
+        web.open_url(base.get(what, "https://www.youtube.com/watch?v=") + video_id + (f"&list={list_id}" if list_id else ""))
         return bool(title) and web.wait_for_playing(title, timeout_s=8, before=before) is not None
 
     def title_now(v: history.Visit) -> str:
@@ -541,7 +545,7 @@ def register_system_tools(registry: ToolRegistry, index: AppIndex | None = None)
                 "en": f"I found no {where[1]} in this PC's browser history."})
         v = seen[nth]
         title = title_now(v)
-        ok, ago = start_video(v.video_id, title, what), _since(v.when)
+        ok, ago = start_video(v.video_id, title, what, v.list_id), _since(v.when)
         if what == "song":
             ago["ar"] = ago["ar"].replace("شفته", "سمعتها")
         plain = {"ar": "آخر أغنية سمعتها" if what == "song" else "آخر مقطع شفته",
@@ -563,13 +567,19 @@ def register_system_tools(registry: ToolRegistry, index: AppIndex | None = None)
               "back": {"type": "integer", "minimum": 0, "maximum": 20}}, ["what"]), play_last,
         lambda a: {"song": "Last song heard", "short": "Last Short watched"}.get(a.get("what"), "Last video watched"))
 
+    def youtube_failed(exc: Exception) -> ToolResult:
+        busy = isinstance(exc, youtube.Busy)
+        return ToolResult(False, f"YouTube could not be reached: {type(exc).__name__}", said={
+            "ar": "يوتيوب موقف الطلبات من شبكتك مؤقتًا. جرب بعد شوي.",
+            "en": "YouTube is refusing requests from your network for now. Try again later."} if busy else None)
+
     def play_latest(a: dict, ctx: ToolContext) -> ToolResult:
         what = a.get("what", "video")
         try:
             channel = youtube.find_channel(a["channel"])
             video = youtube.newest(channel, what) if channel else None
         except Exception as exc:
-            return ToolResult(False, f"YouTube could not be reached: {type(exc).__name__}")
+            return youtube_failed(exc)
         if channel is None:
             return ToolResult(False, f"no YouTube channel found for '{a['channel']}'")
         if video is None:
@@ -588,6 +598,113 @@ def register_system_tools(registry: ToolRegistry, index: AppIndex | None = None)
               "what": {"type": "string", "enum": ["video", "short", "live"]}}, ["channel"]), play_latest,
         lambda a: f"Newest {a.get('what', 'video')} of the channel")
 
+    def play_playlist(a: dict, ctx: ToolContext) -> ToolResult:
+        which, name, who = a.get("which", "named"), a.get("name", "").strip(), a.get("channel", "").strip()
+        music, position = a.get("service") == "music", int(a.get("position", 0))
+        host = "https://music.youtube.com/" if music else "https://www.youtube.com/"
+        mine = False                      # found through the user's own history: shown, not told to anyone
+
+        def answer(ok: bool | None, ar: str, en: str, plain_ar: str, plain_en: str) -> dict[str, str]:
+            def say(ar: str, en: str) -> tuple[str, str]:
+                return ((f"تم، شغلت {ar}." if ok else f"فتحت {ar}، بس ما تأكدت إنها اشتغلت."),
+                        (f"Playing {en}." if ok else f"Opened {en}, but could not confirm it is playing."))
+            shown, aloud = say(ar, en), say(plain_ar, plain_en)
+            out = {"ar": shown[0], "en": shown[1]}
+            return {**out, "speak_ar": aloud[0], "speak_en": aloud[1]} if mine else out
+
+        def none(ar: str, en: str) -> ToolResult:
+            return ToolResult(False, en, said={"ar": ar, "en": en})
+
+        try:
+            if which == "mix" and name:                      # the endless list YouTube builds around one song
+                song = youtube.find_song(name)
+                vid, title = (song.id, song.title) if song else (lambda t, u: (u.split("v=")[1][:11], t))(*web.youtube_first(name))
+                ok = start_video(vid, title, "song" if music else "video", "RD" + vid)
+                return ToolResult(True, "mix opened", verified=ok or None,
+                                  said=answer(ok, f"ميكس على «{title}»", f"a mix based on '{title}'", "", ""))
+            seen = history.lists_played(music)
+            at: history.Visit | None = None
+            if which in ("last", "mix"):
+                at = next((v for v in seen if v.list_id.startswith("RD") == (which == "mix") and v.video_id), None)
+                if at is None:
+                    return none("ما لقيت قائمة تشغيل في سجل المتصفح على هذا الجهاز.",
+                                "I found no playlist in this PC's browser history.")
+                mine, chosen = True, youtube.Playlist(at.list_id, at.title)
+            elif which in ("watch_later", "liked"):
+                lid = "WL" if which == "watch_later" else "LM" if music else "LL"
+                at = next((v for v in seen if v.list_id == lid and v.video_id), None)
+                chosen = youtube.Playlist(lid, "المشاهدة لاحقًا" if lid == "WL" else "المقاطع اللي أعجبتك")
+            else:
+                hit = youtube.played_playlist(name, seen, which == "mine") if name and not who else None
+                if hit:
+                    mine, (chosen, at) = True, hit
+                elif which == "mine":
+                    web.open_url("https://www.youtube.com/feed/playlists")
+                    return none("ما لقيت هالقائمة في اللي شغلتها قبل، ففتحت لك صفحة قوائمك. افتحها منها مرة، وبعدها أعرفها بالاسم.",
+                                "I could not find that playlist among those you played before, so I opened your playlists "
+                                "page. Open it there once and I will know it by name.")
+                elif who:
+                    channel = youtube.find_channel(who)
+                    lists = youtube.channel_playlists(channel) if channel else []
+                    chosen = (youtube.best_playlist(name, lists, 60) if name else lists[0] if lists else None)
+                    chosen = chosen or (youtube.search_playlist(f"{name} {who}") if name else None)
+                elif name:
+                    chosen = youtube.search_playlist(name)
+                else:
+                    return ToolResult(False, "which playlist? a name or a channel is needed")
+                if chosen is None:
+                    return ToolResult(False, "no such playlist was found on YouTube")
+            if not chosen.title and chosen.id.startswith("PL"):
+                chosen.title = youtube.playlist_title(chosen.id)
+            resume = which in ("last", "mix") or a.get("resume")
+            videos = [] if resume and at or not chosen.id.startswith(("PL", "OL")) else youtube.playlist_videos(chosen.id)
+        except Exception as exc:
+            return youtube_failed(exc)
+
+        shuffle = bool(a.get("shuffle"))
+        if (shuffle or position > 1) and not videos:
+            return none("هذي القائمة خاصة أو يصنعها يوتيوب، فما أقدر أختار منها. أقدر أشغلها بالترتيب.",
+                        "That list is private or made by YouTube, so I cannot pick from it. I can play it in order.")
+        if position > len(videos) and position > 1:
+            return none(f"القائمة فيها {len(videos)} مقطع بس.", f"That playlist only has {len(videos)} videos.")
+        before = web.playing_now()
+        if shuffle:
+            picked = random.sample(videos, min(50, len(videos)))
+            web.open_url("https://www.youtube.com/watch_videos?video_ids=" + ",".join(v.id for v in picked))
+            first = picked[0].title
+        else:
+            video = videos[max(position, 1) - 1] if videos else youtube.Video(at.video_id, "") if at and at.video_id else None
+            index = f"&index={position}" if position > 1 else ""
+            web.open_url(f"{host}watch?v={video.id}&list={chosen.id}{index}" if video else f"{host}playlist?list={chosen.id}")
+            if video is None:
+                return ToolResult(True, "the playlist's page is open, playing it needs a click", said={
+                    "ar": "فتحت القائمة، بس يوتيوب ما يخليني أبدأها من هنا. اضغط «تشغيل الكل» مرة، وبعدها أقدر أكملها لك.",
+                    "en": "The playlist is open, but YouTube does not let me start it. Press Play all once; after that I can continue it."})
+            first = video.title or youtube.title_of(video.id)
+        ok = web.wait_for_playing(first or chosen.title or "-", timeout_s=9, before=before) is not None
+        label = {"ar": "الميكس", "en": "your mix"} if which == "mix" else {"ar": "القائمة", "en": "the playlist"}
+        ar, en = (f"قائمة «{chosen.title}»", f"the playlist '{chosen.title}'") if chosen.title else (label["ar"], label["en"])
+        if chosen.owner and not mine:
+            ar, en = f"{ar} من {chosen.owner}", f"{en} by {chosen.owner}"
+        if shuffle:
+            ar, en = ar + " عشوائي", en + ", shuffled"
+        elif position > 1:
+            ar, en = f"{ar} من المقطع رقم {position}", f"{en} from number {position}"
+        elif not videos:
+            ar, en, label = ar + " من آخر مقطع وقفت عنده", en + " from where you stopped", {
+                "ar": label["ar"] + " من آخر مقطع وقفت عنده", "en": label["en"] + " from where you stopped"}
+        return ToolResult(True, "playlist opened", verified=ok or None, said=answer(ok, ar, en, label["ar"], label["en"]))
+
+    add("play_playlist", "Play a whole YouTube playlist, so the next videos follow. which: named (any playlist, by name "
+        "and/or the channel that made it), mine (the user says 'my playlist X' / قائمتي), last (continue the playlist the user "
+        "last had on), watch_later, liked, mix (YouTube's endless mix; name = a song or artist, without a name the user's last mix). "
+        "shuffle for random order, position to start at the Nth video, resume=true to go on where the user stopped.",
+        _obj({"which": {"type": "string", "enum": ["named", "mine", "last", "watch_later", "liked", "mix"]},
+              "name": {"type": "string", "maxLength": 150}, "channel": {"type": "string", "maxLength": 100},
+              "service": {"type": "string", "enum": ["youtube", "music"]}, "shuffle": {"type": "boolean"},
+              "resume": {"type": "boolean"}, "position": {"type": "integer", "minimum": 1, "maximum": 100}}, ["which"]),
+        play_playlist, lambda a: f"Playlist: {a.get('name') or a.get('channel') or str(a.get('which', '')).replace('_', ' ')}")
+
     def browser_control(a: dict, ctx: ToolContext) -> ToolResult:
         act = a["action"]
         done, sure, why = browser.control(act)
@@ -604,6 +721,15 @@ def register_system_tools(registry: ToolRegistry, index: AppIndex | None = None)
         lambda a: f"Browser: {str(a.get('action', '')).replace('_', ' ')}")
 
     def media_control(a: dict, ctx: ToolContext) -> ToolResult:
+        skip = a["action"] in ("next", "previous")
+        if skip:
+            state = web.can_skip(a["action"])
+            if state and not state[0] and any(n.removesuffix(".exe") in state[1].app.lower() for n in browser.NAMES):
+                if browser.press_player_button(a["action"], state[1].title):
+                    return ToolResult(True, f"{a['action']} done", verified=True)
+                return ToolResult(False, "the player in the browser has no such button within reach", said={
+                    "ar": "ما قدرت أنتقل: المشغل ما فيه زر لها، أو التاب مو ظاهر في المتصفح.",
+                    "en": "I could not skip: the player has no such button, or its tab is not the one on show."})
         res = web.media_command(a["action"])
         if res is None:
             return ToolResult(False, "nothing is playing in any app right now")
@@ -614,7 +740,8 @@ def register_system_tools(registry: ToolRegistry, index: AppIndex | None = None)
         ok = expect is None or np.status == expect or (expect == "stopped" and np.status in ("stopped", "paused"))
         desc = f"'{np.title}'" + (f" by {np.artist}" if np.artist else "")
         return ToolResult(ok, f"{a['action']}: {desc} is now {np.status}",
-                          verified=(ok if expect else None), data={"app": np.app})
+                          verified=(ok if expect else (np.title != before.title or None) if skip else None),
+                          data={"app": np.app})
 
     add("media_control", "Control whatever media is playing (YouTube in the browser, Spotify, ...): "
         "play, pause, toggle, next, previous, stop.",

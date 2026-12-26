@@ -35,10 +35,16 @@ class Video:
     channel: str = ""
 
 
+class Busy(Exception):
+    """YouTube wants a pause: too many requests from this network."""
+
+
 def _get(url: str, timeout: float = 6):
     import httpx
 
     r = httpx.get(url, timeout=timeout, follow_redirects=True, headers=_HEADERS, cookies=_COOKIES)
+    if r.status_code == 429 or "/sorry/" in str(r.url):
+        raise Busy
     r.raise_for_status()
     return r.text
 
@@ -153,6 +159,8 @@ def newest(channel: Channel, kind: str = "video") -> Video | None:
     video = None
     try:
         video = parse_newest(page_data(_get(f"https://www.youtube.com/channel/{channel.id}/{tab}")), kind)
+    except Busy:
+        raise
     except Exception:
         pass
     if video is None:                     # the feed can be some minutes behind, so it is only the second choice
@@ -163,6 +171,96 @@ def newest(channel: Channel, kind: str = "video") -> Video | None:
     if video:
         video.channel = channel.name
     return video
+
+
+# ---------------- playlists ----------------
+@dataclass
+class Playlist:
+    id: str
+    title: str
+    owner: str = ""
+
+
+_titles: dict[str, str] = {}             # list id -> name, looked up once
+
+
+def parse_playlists(data: dict) -> list[Playlist]:
+    out = []
+    for item in walk(data, "lockupViewModel"):
+        if item.get("contentType") != "LOCKUP_CONTENT_TYPE_PLAYLIST":
+            continue
+        meta = item.get("metadata", {}).get("lockupMetadataViewModel", {})
+        parts = [p.get("text", {}).get("content", "") for row in walk(meta, "metadataParts") for p in row]
+        out.append(Playlist(item.get("contentId", ""), meta.get("title", {}).get("content", ""), parts[0] if parts else ""))
+    return [p for p in out if p.id and p.title]
+
+
+def best_playlist(said: str, found: list[Playlist], at_least: float = 0) -> Playlist | None:
+    """YouTube's first one, unless another fits the words clearly better."""
+    from rapidfuzz import fuzz
+
+    if not found:
+        return None
+    fits = [fuzz.token_set_ratio(_words(said), _words(p.title + " " + p.owner)) for p in found[:30]]
+    top = max(fits)
+    if top < at_least:
+        return None
+    return found[fits.index(top)] if top > fits[0] + 10 else found[0]
+
+
+def search_playlist(said: str) -> Playlist | None:
+    q = urllib.parse.quote_plus(said)
+    return best_playlist(said, parse_playlists(page_data(
+        _get(f"https://www.youtube.com/results?search_query={q}&sp=EgIQAw%3D%3D"))))
+
+
+def channel_playlists(channel: Channel) -> list[Playlist]:
+    data = page_data(_get(f"https://www.youtube.com/channel/{channel.id}/playlists"))
+    shown = [t for t in walk(data, "tabRenderer") if t.get("selected")]
+    found = parse_playlists(shown[0]) if shown and "/playlists" in json.dumps(shown[0].get("endpoint", {})) else []
+    for p in found:
+        p.owner = channel.name
+    return found
+
+
+def playlist_videos(list_id: str) -> list[Video]:
+    """In order, up to the first hundred; nothing for a private one."""
+    out = []
+    for item in walk(page_data(_get("https://www.youtube.com/playlist?list=" + list_id)), "lockupViewModel"):
+        if item.get("contentType") == "LOCKUP_CONTENT_TYPE_VIDEO" and _ID.fullmatch(item.get("contentId", "")) \
+                and _LENGTH.search(json.dumps(item)):
+            title = item.get("metadata", {}).get("lockupMetadataViewModel", {}).get("title", {}).get("content", "")
+            out.append(Video(item["contentId"], title))
+    return out
+
+
+def playlist_title(list_id: str) -> str:
+    if list_id not in _titles:
+        try:
+            url = urllib.parse.quote("https://www.youtube.com/playlist?list=" + list_id, safe="")
+            _titles[list_id] = json.loads(_get(f"https://www.youtube.com/oembed?format=json&url={url}", 3)).get("title", "")
+        except Exception as exc:
+            if getattr(getattr(exc, "response", None), "status_code", 0) not in (400, 401, 403, 404):
+                return ""                 # no connection just now: ask again next time
+            _titles[list_id] = ""         # private, or gone
+    return _titles[list_id]
+
+
+def played_playlist(said: str, seen: list[history.Visit], ask: bool) -> tuple[Playlist, history.Visit] | None:
+    """One the user has played before, by its name. Names the browser did not keep are asked from
+    YouTube only with `ask`, and only for the latest few: many requests at once make it suspicious."""
+    from concurrent.futures import ThreadPoolExecutor
+
+    from rapidfuzz import fuzz
+
+    mine = [v for v in seen if v.list_id.startswith("PL")][:40]
+    wanted = [v.list_id for v in mine if not v.title and v.list_id not in _titles][:12] if ask else []
+    with ThreadPoolExecutor(3) as pool:
+        list(pool.map(playlist_title, wanted))
+    names = [v.title or _titles.get(v.list_id, "") for v in mine]
+    fits = [(fuzz.ratio(_words(said), _words(n)) if n else 0, -i) for i, n in enumerate(names)]
+    score, at = max(fits, default=(0, 0))
+    return (Playlist(mine[-at].list_id, names[-at]), mine[-at]) if score >= 80 else None
 
 
 def find_song(query: str) -> Video | None:

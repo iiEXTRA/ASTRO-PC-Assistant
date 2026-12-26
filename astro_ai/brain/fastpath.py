@@ -336,6 +336,56 @@ def _last(text: str) -> ToolCall | None:
     return ToolCall(None, "play_latest", {"channel": name, "what": _CLIP.get(thing, "video")})
 
 
+_LIST = r"(?:ال)?(?:قائمه|قايمه|قائمت|قايمت|بلاي ?ليست|playlist)"
+
+
+def _playlist(text: str) -> ToolCall | None:
+    """'شغل قائمة X (لفلان) (عشوائي)', 'قائمتي X', 'كمل اخر قائمة', 'المشاهدة لاحقا', 'ميكس X'."""
+    m = re.fullmatch(r"(شغل|شغلي|حط|كمل|كملي|رجع|افتح|play|continue|open) (.+)", text)
+    if not m or re.search(r" و(?:افتح|شغل|سكر|قفل|ارفع|وطي|خل|حط|بعد)", text):
+        return None
+    verb, rest = m.groups()
+    args: dict = {}
+    if re.search(_MUSIC + "$", rest) and re.search("يوتيوب|youtube", rest):
+        args["service"] = "music"
+        rest = re.sub(_MUSIC + "$", "", rest)
+    rest = re.sub(_ON_YT + "$", "", rest)
+    mixed = re.sub(r" (?:بشكل |ب)?(?:عشوائي|عشوائيه|shuffled?|مخربط)$", "", rest)
+    if mixed != rest:
+        rest, args["shuffle"] = mixed, True
+    if re.fullmatch(r"(?:(?:قائمه|قايمه) )?(?:ال)?(?:مشاهده لاحقا|watch later)", rest):
+        return ToolCall(None, "play_playlist", {"which": "watch_later", **args})
+    if re.fullmatch(r"(?:(?:قائمه|قايمه) )?(?:(?:ال)?(?:مقاطع|فيديوهات|اغاني) )(?:اللي )?(?:اعجبتني|عجبتني|معجب بها|المعجب بها)|liked videos", rest):
+        return ToolCall(None, "play_playlist", {"which": "liked", **args})
+    if re.fullmatch(r"(?:اخر )?(?:ال)?(?:ميكس|mix)(?: (?:حقي|اللي كنت (?:اسمعه|اشوفه)))?", rest):
+        return ToolCall(None, "play_playlist", {"which": "mix", **args})
+    mix = re.fullmatch(r"(?:ميكس|mix) (?:ل(?=\S{3}))?(.+)", rest)
+    if mix and len(mix.group(1).split()) <= 6:
+        return ToolCall(None, "play_playlist", {"which": "mix", "name": mix.group(1), **args})
+    own = r"(?: (?:اللي )?(?:كنت )?(?:شغلتها|شفتها|سمعتها|اشوفها|اسمعها|وقفت عندها))?"
+    if re.fullmatch(r"(?:نفس )?اخر " + _LIST + r"(?: (?:ال)?تشغيل)?" + own, rest) or (
+            verb in ("كمل", "كملي", "continue") and re.fullmatch(_LIST + r"(?: (?:ال)?تشغيل)?" + own, rest)):
+        return ToolCall(None, "play_playlist", {"which": "last", **args})
+    m = re.fullmatch(_LIST + r"(?P<my>ي)?(?P<kind> (?:ال)?تشغيل)?(?P<my2> حقتي| الخاصه)? (?P<name>.+)", rest)
+    if not m or len(m.group("name").split()) > 7:
+        return None
+    # 'افتح قائمه ابدا' is Windows' own menu
+    if verb in ("افتح", "open") and not (m.group("kind") or m.group("my") or re.match("(?:ال)?بلاي|playlist", rest)):
+        return None
+    name = m.group("name")
+    if verb.startswith("كمل") or verb == "continue":
+        args["resume"] = True
+    if m.group("my") or m.group("my2"):
+        return ToolCall(None, "play_playlist", {"which": "mine", "name": re.sub(r"^(?:اللي )?(?:اسمها|حقت) ", "", name), **args})
+    by = re.fullmatch(r"(?:(?P<n>.+) )?(?:من|في|حق|حقت) قناه (?P<c>.+)", name)
+    if by:
+        return ToolCall(None, "play_playlist", {"which": "named", **({"name": by.group("n")} if by.group("n") else {}),
+                                                "channel": by.group("c"), **args})
+    if re.search(r"رقم|المقطع|شفت|سمعت|اعجب", name):
+        return None
+    return ToolCall(None, "play_playlist", {"which": "named", "name": re.sub(r"^(?:اسمها|حقت) ", "", name), **args})
+
+
 _SITES = {"يوتيوب": "youtube.com", "youtube": "youtube.com", "يوتيوب ميوزك": "music.youtube.com",
           "يوتيوب ميوزيك": "music.youtube.com", "youtube music": "music.youtube.com", "قوقل": "google.com",
           "جوجل": "google.com", "google": "google.com", "جيميل": "mail.google.com", "ايميل": "mail.google.com",
@@ -439,7 +489,7 @@ def understand(text: str, index=None, custom_themes: dict | None = None) -> Tool
             if rx.fullmatch(sentence) and (sentence == t or name.startswith("discord")):
                 return ToolCall(None, name, dict(args))
     call = (_volume(t, index) or _theme(t, custom_themes or {}) or _lighting(words) or _move(t, index)
-            or _discord_with_name(t, text, index) or _last(t) or _youtube(t) or _search(t) or _window(t, index) or _close(t, index)
+            or _discord_with_name(t, text, index) or _last(t) or _playlist(t) or _youtube(t) or _search(t) or _window(t, index) or _close(t, index)
             or _launch(t, index) or _site(t))
     if call:
         return call

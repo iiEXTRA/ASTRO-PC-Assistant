@@ -110,6 +110,51 @@ def _opera(hwnd: int, action: str) -> tuple[bool, bool | None, str]:
         return True, _changed(hwnd, before) or None, ""
 
 
+# the player's own buttons, by their class (the same in every language): YouTube, YouTube Music
+_PLAYER = {"next": {"ytp-next-button", "next-button"}, "previous": {"ytp-prev-button", "previous-button"}}
+
+
+def press_player_button(action: str, playing: str) -> bool:
+    """Next / previous inside a YouTube page, for browsers that do not offer it to Windows (Opera).
+    Only the tab on show can be reached. True when the page's title changed."""
+    import uiautomation as auto
+    import win32gui
+
+    wins = [w for w in list_windows() if w.process.lower() in NAMES and
+            (playing and playing[:40] in w.title or "YouTube" in w.title)]
+    wins.sort(key=lambda w: not (playing and playing[:40] in w.title))
+    with auto.UIAutomationInitializerInThread():
+        it = auto.uiautomation._AutomationClient.instance().IUIAutomation
+        is_button = it.CreateOrCondition(it.CreatePropertyCondition(30003, 50000), it.CreatePropertyCondition(30003, 50005))
+        for win in wins[:2]:
+            pages: list[int] = []
+            win32gui.EnumChildWindows(win.hwnd, lambda h, _: pages.append(h) or True, None)
+            pages = [h for h in pages if win32gui.GetClassName(h) == "Chrome_RenderWidgetHostHWND"]
+            deadline = time.time() + 2.5             # the first time, the browser has to describe the page first
+            while time.time() < deadline:
+                for h in pages:
+                    try:
+                        found = auto.ControlFromHandle(h).Element.FindAll(4, is_button)
+                    except Exception:
+                        continue
+                    for i in range(found.Length):
+                        try:
+                            el = found.GetElement(i)
+                            if not _PLAYER[action] & set((el.CurrentClassName or "").split()):
+                                continue
+                            button = auto.Control.CreateControlFromElement(el).GetInvokePattern()
+                        except Exception:
+                            continue                 # the page changed under us
+                        before = _title(win.hwnd)
+                        try:
+                            button.Invoke(waitTime=0)
+                        except Exception:
+                            pass                     # Opera reports an error although it did it: never press twice
+                        return _changed(win.hwnd, before, 4.0)
+                time.sleep(0.2)
+    return False
+
+
 def control(action: str) -> tuple[bool, bool | None, str]:
     """(done, verified, why not)."""
     import win32gui
