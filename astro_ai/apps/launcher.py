@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import logging
 import os
+import re
 import subprocess
 import time
 from pathlib import Path
@@ -10,11 +11,13 @@ from pathlib import Path
 import psutil
 
 from ..core.tools import ToolContext, ToolResult
-from .index import AppEntry, normalize
+from .index import AppEntry, normalize, update_state
 
 log = logging.getLogger(__name__)
 
-LAUNCH_TIMEOUT_S = {"lnk": 12.0, "uwp": 12.0, "steam": 30.0, "epic": 40.0}
+# Steam and Epic may need a minute to open themselves first: say so instead of keeping the user waiting
+LAUNCH_TIMEOUT_S = {"lnk": 12.0, "uwp": 12.0, "steam": 10.0, "epic": 10.0}
+STORES = {"steam": ("ستيم", "Steam"), "epic": ("ايبك", "Epic")}
 
 
 def _norm_path(p: str | None) -> str | None:
@@ -84,6 +87,18 @@ def _start(entry: AppEntry) -> None:
         raise ValueError(f"unknown app kind {entry.kind}")
 
 
+def _updating(entry: AppEntry, percent: int) -> ToolResult:
+    ar, en = STORES[entry.kind]
+    name = re.sub("[®™©]", "", entry.name).strip()
+    log.info("launch: %s needs an update first (%s%%)", name, percent)
+    return ToolResult(True, f"'{name}' is not running yet: it needs an update first, {en} was asked to install it",
+                      verified=None, data={"app": entry.name, "update_needed": True},
+                      said={"ar": f"{name} عليها تحديث، و{ar} ما يشغلها قبل ما يخلص."
+                                  + (f" نزل منه {percent}%." if percent > 0 else "") + " إذا خلص قول لي أشغلها.",
+                            "en": f"{name} needs an update, and {en} will not start it before that."
+                                  + (f" {percent}% is downloaded." if percent > 0 else "") + " Ask me again when it is done."})
+
+
 def launch(entry: AppEntry, ctx: ToolContext) -> ToolResult:
     can_check_process = bool(entry.exe or entry.install_dir)
     before = _process_paths()
@@ -99,12 +114,19 @@ def launch(entry: AppEntry, ctx: ToolContext) -> ToolResult:
         return ToolResult(True, f"'{entry.name}' was already running; asked Windows to bring it up.",
                           verified=True, data={"app": entry.name, "already_running": True})
 
+    if (left := update_state(entry)) is not None:
+        return _updating(entry, left)
+    look = time.monotonic() + 1
     deadline = time.monotonic() + LAUNCH_TIMEOUT_S.get(entry.kind, 12.0)
     want = normalize(entry.name).split(" ")[0]
     while time.monotonic() < deadline:
         if ctx.cancelled():
             return ToolResult(False, "cancelled while waiting for the app to start", verified=False)
         time.sleep(0.2)
+        if entry.kind in STORES and time.monotonic() >= look:      # the store found an update just now
+            look = time.monotonic() + 1
+            if (left := update_state(entry)) is not None and not is_running(entry):
+                return _updating(entry, left)
         if can_check_process:
             if is_running(entry):
                 return ToolResult(True, f"'{entry.name}' is running.", verified=True, data={"app": entry.name})
@@ -114,8 +136,15 @@ def launch(entry: AppEntry, ctx: ToolContext) -> ToolResult:
                 return ToolResult(True, f"'{entry.name}' window is open.", verified=True, data={"app": entry.name})
 
     if can_check_process:
-        hint = " (games can take longer through their launcher)" if entry.kind in ("steam", "epic") else ""
-        return ToolResult(True, f"Launch of '{entry.name}' was requested but its process did not appear in time{hint}.",
+        if entry.kind in STORES:
+            ar, en = STORES[entry.kind]
+            name = re.sub("[®™©]", "", entry.name).strip()
+            return ToolResult(True, f"{en} was asked to start '{name}', it has not opened yet", verified=None,
+                              data={"app": entry.name},
+                              said={"ar": f"طلبت {name} من {ar}، وباقي ما فتحت. لو طولت شوف {ar}، يمكن يحتاج منك شي.",
+                                    "en": f"I asked {en} for {name}; it has not opened yet. If it takes long, look at {en}, "
+                                          "it may need something from you."})
+        return ToolResult(True, f"Launch of '{entry.name}' was requested but its process did not appear in time.",
                           verified=None, data={"app": entry.name})
     return ToolResult(True, f"Launch of '{entry.name}' was requested; could not confirm a new window.",
                       verified=None, data={"app": entry.name})

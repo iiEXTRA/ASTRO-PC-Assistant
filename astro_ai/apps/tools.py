@@ -15,6 +15,9 @@ def register_app_tools(registry: ToolRegistry, index: AppIndex, launcher: Launch
         if not index.ready.wait(timeout=15):
             return ToolResult(False, "the installed-apps list is still loading, try again in a moment")
         entry, candidates = index.resolve(args["name"])
+        if entry is None:                  # perhaps a game installed since ASTRO started
+            index.refresh_games()
+            entry, candidates = index.resolve(args["name"])
         if entry is None:
             if not candidates:
                 return ToolResult(False, f"no installed app matches '{args['name']}'",

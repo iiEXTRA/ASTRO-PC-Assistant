@@ -36,7 +36,10 @@ _ON = {"شغل", "شغلي", "ولع", "شب"}
 _UP = {"علي", "عل", "ارفع", "زيد", "زود", "ازيد"}
 _DOWN = {"وطي", "وط", "نزل", "خفض", "خفف", "قلل", "قصر", "قل"}
 _APPS = {"ديسكورد": "Discord", "دسكورد": "Discord", "ستيم": "Steam", "كروم": "Google Chrome",
-         "سبوتيفاي": "Spotify", "اوبرا": "Opera GX Browser", "اوبيرا": "Opera GX Browser"}
+         "سبوتيفاي": "Spotify", "اوبرا": "Opera GX Browser", "اوبيرا": "Opera GX Browser",
+         "روكت ليق": "Rocket League", "روكت ليج": "Rocket League", "روكت ليك": "Rocket League",
+         "روكتليق": "Rocket League", "روكتليك": "Rocket League", "فورتنايت": "Fortnite", "فورت نايت": "Fortnite",
+         "فالورانت": "VALORANT", "ماينكرافت": "Minecraft", "ماين كرافت": "Minecraft"}
 
 _MOVE = r"(?:انقل|انقلي|اضع|ضع|ودي|ود|حط|حطي|خل|خلي|حول|حرك|ارسل|move|put|send)"
 _THIS = {"هذا", "هذي", "هذا برنامج", "هذي برنامج", "برنامج", "هذي نافذه", "هذا نافذه", "نافذه", "ه", "this", "it",
@@ -300,7 +303,7 @@ def _installed(name: str, index) -> str | None:
 
 
 def _launch(text: str, index) -> ToolCall | None:
-    m = re.fullmatch(r"(?:افتح|شغل|open|launch|start) (.+)", text)
+    m = re.fullmatch(r"(?:افتح|شغل|open|launch|start) (?:لي )?(?:(?:ال)?لعبه |the game )?(.+)", text)
     name = _installed(m.group(1), index) if m else None
     return ToolCall(None, "launch_app", {"name": name}) if name else None
 

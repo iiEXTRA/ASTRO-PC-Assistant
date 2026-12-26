@@ -179,31 +179,95 @@ def scan_steam() -> list[AppEntry]:
             entries.append(AppEntry(
                 name=name, kind="steam", target=appid,
                 install_dir=str(apps / "common" / installdir) if installdir else None,
+                extra={"manifest": str(acf)},
             ))
     return entries
 
 
-def scan_epic() -> list[AppEntry]:
-    manifests = Path(os.environ.get("PROGRAMDATA", r"C:\ProgramData")) / "Epic" / "EpicGamesLauncher" / "Data" / "Manifests"
-    if not manifests.is_dir():
-        return []
-    entries = []
-    for item in manifests.glob("*.item"):
+def _epic_dir() -> Path:
+    return Path(os.environ.get("PROGRAMDATA", r"C:\ProgramData")) / "Epic" / "EpicGamesLauncher" / "Data" / "Manifests"
+
+
+def _epic2_dir() -> Path:
+    """The rewritten Epic launcher (December 2026) keeps its own list, in the user's folder."""
+    return Path(os.environ.get("LOCALAPPDATA", "")) / "com.epicgames.eglv2"
+
+
+def epic_installs() -> list[dict]:
+    """Every Epic game on this PC, from the new launcher and the old one: ns, item, app, dir, exe, name, and
+    updating = its files are being changed, so Epic will not start it yet."""
+    out: list[dict] = []
+    new = _epic2_dir()
+    try:
+        lines = (new / "installations.jsonl").read_text("utf-8", "replace").splitlines()
+    except OSError:
+        lines = []
+    titles: dict = {}
+    if lines:
         try:
-            data = json.loads(item.read_text("utf-8", "replace"))
+            cache = json.loads((new / "cache" / "prod" / "catalog-cache.json").read_text("utf-8", "replace"))
+            titles = {k: (v.get("item") or {}).get("title") for k, v in cache["items"].items()}
+        except (OSError, ValueError, KeyError, AttributeError):
+            pass
+    for line in lines:
+        try:
+            d = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(d, dict) and d.get("artifactId") and d.get("dir"):
+            out.append({"ns": d.get("namespace"), "item": d.get("itemId"), "app": d["artifactId"], "dir": d["dir"],
+                        "exe": d.get("launchExecutable"), "name": titles.get(d.get("itemId")) or Path(d["dir"]).name,
+                        "updating": bool(d.get("pendingVersion")) or d.get("complete") is False})
+    old = _epic_dir()
+    for item in [*old.glob("Pending/*.item"), *old.glob("*.item")]:    # Pending: a game being updated is only there
+        try:
+            d = json.loads(item.read_text("utf-8", "replace"))
         except (OSError, ValueError):
             continue
-        name = data.get("DisplayName")
-        app_name = data.get("AppName")
-        if not name or not app_name:
-            continue
-        ns, cid = data.get("CatalogNamespace"), data.get("CatalogItemId")
-        ident = f"{ns}%3A{cid}%3A{app_name}" if ns and cid else app_name
-        uri = f"com.epicgames.launcher://apps/{ident}?action=launch&silent=true"
-        loc = data.get("InstallLocation")
-        exe = str(Path(loc) / data["LaunchExecutable"]) if loc and data.get("LaunchExecutable") else None
-        entries.append(AppEntry(name=name, kind="epic", target=uri, exe=exe, install_dir=loc))
+        if d.get("DisplayName") and d.get("AppName"):
+            out.append({"ns": d.get("CatalogNamespace"), "item": d.get("CatalogItemId"), "app": d["AppName"],
+                        "dir": d.get("InstallLocation"), "exe": d.get("LaunchExecutable"), "name": d["DisplayName"],
+                        "updating": item.parent.name == "Pending"})
+    seen: set[str] = set()
+    return [g for g in out if not (g["app"] in seen or seen.add(g["app"]))]
+
+
+def scan_epic() -> list[AppEntry]:
+    entries = []
+    for g in epic_installs():
+        exe = str(Path(g["dir"]) / g["exe"]) if g["dir"] and g["exe"] else None
+        if exe and not Path(exe).is_file():
+            continue                       # removed, or never finished installing
+        ident = f"{g['ns']}%3A{g['item']}%3A{g['app']}" if g["ns"] and g["item"] else g["app"]
+        entries.append(AppEntry(name=g["name"], kind="epic", exe=exe, install_dir=g["dir"], extra={"app": g["app"]},
+                                target=f"com.epicgames.launcher://apps/{ident}?action=launch&silent=true"))
     return entries
+
+
+# Steam's StateFlags: 2 = an update is required, 256.. = it is being downloaded or put in place
+_STEAM_BUSY = 2 | 256 | 512 | 1024 | 2048 | 1048576
+
+
+def update_state(entry: AppEntry) -> int | None:
+    """A game its launcher must update before it can start: how far the download is in %, or -1 when that
+    is not known. None = nothing in the way (or not a game of Steam or Epic)."""
+    if entry.kind == "epic":
+        g = next((g for g in epic_installs() if g["app"] == entry.extra.get("app")), None)
+        return -1 if g and g["updating"] else None
+    if entry.kind == "steam" and entry.extra.get("manifest"):
+        try:
+            text = Path(entry.extra["manifest"]).read_text("utf-8", "replace")
+        except OSError:
+            return None
+
+        def num(key: str) -> int:
+            v = (_vdf_values(text, key) or ["0"])[0]
+            return int(v) if v.isdigit() else 0
+        if not num("StateFlags") & _STEAM_BUSY:
+            return None
+        total = num("BytesToDownload")
+        return min(99, num("BytesDownloaded") * 100 // total) if total else -1
+    return None
 
 
 _PRIORITY = {"steam": 0, "epic": 0, "lnk": 1, "uwp": 2}
@@ -255,6 +319,16 @@ class AppIndex:
         self.set_entries(merge(groups))
         log.info("app index: %d entries", len(self._entries))
         return len(self._entries)
+
+    def refresh_games(self) -> None:
+        """Read the Steam and Epic lists again (a few files): games come and go while ASTRO runs."""
+        games: list[AppEntry] = []
+        for fn in (scan_steam, scan_epic):
+            try:
+                games += fn()
+            except Exception:
+                log.exception("%s failed", fn.__name__)
+        self.set_entries(merge([games, [e for e in self.entries if e.kind not in ("steam", "epic")]]))
 
     @property
     def entries(self) -> list[AppEntry]:
