@@ -275,6 +275,36 @@ def restrict_detectors(path: Path = OPENRGB_CONFIG, keep: set[str] = KEEP_DETECT
     return True
 
 
+def undo_restricted_detectors(path: Path = OPENRGB_CONFIG, keep: set[str] = KEEP_DETECTORS) -> bool:
+    """Take back restrict_detectors(): OpenRGB fills an empty list with its own defaults. A list the
+    user made (anything but exactly ours) stays as it is."""
+    try:
+        text = path.read_text(encoding="utf-8")
+    except OSError:
+        return False
+    m = re.search(r'"detectors"\s*:\s*\{', text)
+    if not m:
+        return False
+    end = text.index("}", m.end())
+    found = re.findall(r'"([^"]+)"\s*:\s*(true|false)', text[m.end():end])
+    if len(found) < 2 or any((on == "true") != (name in keep) for name, on in found):
+        return False
+    path.write_text(text[:m.end()] + text[end:], encoding="utf-8")
+    return True
+
+
+def undo_wrong_limit(storage, own_copy: bool, config: Path = OPENRGB_CONFIG) -> bool:
+    """1.0.0 to 1.0.2 took every install whose lights had been changed once for one from before 1.0, and
+    from its next start on showed only the RAM and the Lian Li hub: fans on the motherboard or on
+    another maker's controller were gone. Only the developer's own copy is limited on purpose."""
+    if own_copy or not storage.get("rgb.restricted"):
+        return False
+    storage.set("rgb.restricted", False)
+    log.info("lighting: all devices are back (limited by mistake before); detectors freed: %s",
+             undo_restricted_detectors(config))
+    return True
+
+
 def stop_old_ram_app() -> bool:
     """Ask the user's old RAM RGB Control to quit: both driving the RAM makes them flicker."""
     if not _port_open(OLD_RAM_APP_PORT):

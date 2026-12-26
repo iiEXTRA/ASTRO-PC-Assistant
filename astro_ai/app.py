@@ -6,7 +6,7 @@ import logging.handlers
 import os
 import sys
 
-from .config import APP_NAME, APP_VERSION, DEFAULTS, PACKAGE_DIR, data_dir
+from .config import APP_NAME, APP_VERSION, DEFAULTS, PACKAGE_DIR, data_dir, is_dev_copy
 
 QML_DIR = PACKAGE_DIR / "ui" / "qml"
 ASSETS = PACKAGE_DIR / "ui" / "assets"
@@ -118,7 +118,7 @@ def main() -> int:
     from .core.storage import Storage
     from .core.tools import ToolRegistry
     from .i18n import tr
-    from .rgb.engine import LightingEngine
+    from .rgb.engine import LightingEngine, undo_wrong_limit
     from .rgb.tools import register_rgb_tools
     from .system.modes import register_mode_tools
     from .system.tools import register_system_tools
@@ -147,8 +147,7 @@ def main() -> int:
     storage = Storage()
     if storage.get("ai.model") in ("gemini-flash-latest", "gemini-3.6-flash", "gemini-3.1-flash-lite"):  # old defaults
         storage.set("ai.model", DEFAULTS["ai.model"])   # the fastest that understood every command
-    if storage.has("rgb.state") and not storage.has("rgb.restricted"):
-        storage.set("rgb.restricted", True)   # installs from before 1.0 only did the RAM and the fans: keep it so
+    undo_wrong_limit(storage, is_dev_copy())
     secrets = SecretStore(storage)
     index = AppIndex()
     registry = ToolRegistry()

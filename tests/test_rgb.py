@@ -55,6 +55,29 @@ def test_detectors_restricted_to_ram(tmp_path):
                    "Lian Li Uni Hub - SL Infinity": False}   # ASTRO drives the hub itself
 
 
+def test_an_installed_copy_is_never_limited_to_the_ram(tmp_path):
+    """After an update people's fans were gone: the second start limited ASTRO to the RAM."""
+    from astro_ai.core.storage import Storage
+    from astro_ai.rgb.engine import undo_wrong_limit
+
+    cfg = tmp_path / "OpenRGB.json"
+    all_on = '{"Detectors": {"detectors": {"ENE SMBus DRAM": true, "Corsair Commander": true}}, "Server": {}}'
+    cfg.write_text(all_on)
+    s = Storage(tmp_path / "a.db")
+    s.set("rgb.state", {"fans": {}})                 # the lights were changed, then ASTRO started again
+    assert not undo_wrong_limit(s, False, cfg) and not s.get("rgb.restricted")
+    s.set("rgb.restricted", True)                    # what the old versions left behind
+    restrict_detectors(cfg)
+    assert not undo_wrong_limit(s, True, cfg) and s.get("rgb.restricted")      # limited on purpose
+    assert undo_wrong_limit(s, False, cfg) and s.get("rgb.restricted") is False
+    assert json.loads(cfg.read_text()) == {"Detectors": {"detectors": {}}, "Server": {}}
+    cfg.write_text(all_on)
+    s.set("rgb.restricted", True)
+    undo_wrong_limit(s, False, cfg)
+    assert cfg.read_text() == all_on                 # the user's own choice is not touched
+    s.close()
+
+
 class FakeHub:
     name = "Lian Li Uni Hub - SL Infinity"
 
