@@ -5,8 +5,8 @@ import "components"
 // Activation-shortcut capsule: top-center (placed by app.py), always on top, never takes focus.
 Window {
     id: ov
-    width: 640
-    height: 96
+    width: Math.ceil(capsule.width) + 8      // no bigger than what is seen: the window catches clicks
+    height: Math.ceil(capsule.height) + 8
     color: "transparent"
     flags: Qt.Tool | Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint | Qt.WindowDoesNotAcceptFocus
     visible: false
@@ -14,6 +14,7 @@ Window {
 
     readonly property string st: backend.state
     readonly property var t: backend.t
+    readonly property bool working: ["transcribing", "thinking", "executing", "loading"].indexOf(st) >= 0
     readonly property var runningStep: {
         for (var i = backend.steps.length - 1; i >= 0; i--)
             if (backend.steps[i].status === "running") return backend.steps[i]
@@ -35,10 +36,10 @@ Window {
         id: capsule
         opacity: 0
         anchors.centerIn: parent
-        width: 600
-        height: 72
-        radius: 36
-        color: Qt.rgba(20 / 255, 18 / 255, 33 / 255, 0.96)
+        width: line.implicitWidth + 24
+        height: Math.max(40, line.implicitHeight + 12)
+        radius: Math.min(20, height / 2)
+        color: Qt.rgba(20 / 255, 18 / 255, 33 / 255, 0.94)
         border.width: 1
         border.color: ov.st === "done" || ov.st === "speaking" ? "#1E4D33"
                       : ov.st === "error" ? "#5B2130" : ov.st === "confirm" ? "#5C4313" : Theme.border2
@@ -48,17 +49,18 @@ Window {
         LayoutMirroring.childrenInherit: true
 
         RowLayout {
-            anchors.fill: parent
-            anchors.leftMargin: 18; anchors.rightMargin: 18
-            spacing: 14
+            id: line
+            anchors.centerIn: parent
+            spacing: 10
 
             // leading visual per state
             Item {
-                Layout.preferredWidth: 40; Layout.preferredHeight: 40
-                Orb { anchors.centerIn: parent; size: 34; requireActive: false; visible: ov.st === "listening" }
+                Layout.preferredWidth: 24; Layout.preferredHeight: 24
+                Orb { anchors.centerIn: parent; size: 22; requireActive: false; visible: ov.st === "listening" }
                 Spinner {
                     anchors.centerIn: parent
-                    visible: ov.st === "transcribing" || ov.st === "thinking" || ov.st === "executing" || ov.st === "loading"
+                    scale: 0.7
+                    visible: ov.working
                 }
                 Badge { visible: ov.st === "done" || ov.st === "speaking"; glyph: "✓"; fg: Theme.green; bg: "#12261C" }
                 Badge { visible: ov.st === "error"; glyph: "!"; fg: Theme.red; bg: "#2A1418" }
@@ -66,14 +68,16 @@ Window {
             }
 
             Waveform {
-                visible: ov.st === "listening" || ov.st === "speaking"
-                bars: 18; barWidth: 3; gap: 3; maxHeight: 30
+                visible: ov.st === "listening"
+                bars: 12; barWidth: 3; gap: 3; maxHeight: 20
             }
 
-            Text {
-                Layout.fillWidth: true
+            Text {     // as wide as the words need; long ones are cut (all of it is in the conversation)
+                readonly property bool important: ov.st === "confirm" || ov.st === "error"
+                visible: text.length > 0
+                Layout.preferredWidth: Math.min(Math.ceil(implicitWidth), important ? 380 : 280)
                 text: {
-                    if (ov.st === "listening") return backend.transcript || ov.t["state.listening"]
+                    if (ov.st === "listening" || (ov.working && backend.gaming)) return ""
                     if (ov.st === "executing" && ov.runningStep) return ov.runningStep.label
                     if (ov.st === "confirm") return backend.confirmText
                     if (ov.st === "done" || ov.st === "speaking" || ov.st === "error") return backend.reply
@@ -82,18 +86,11 @@ Window {
                 }
                 color: ov.st === "error" ? Theme.red : Theme.text
                 font.family: Theme.fontFor(text)
-                font.pixelSize: 17
+                font.pixelSize: 14
                 font.weight: Font.Medium
                 elide: Text.ElideRight
-                maximumLineCount: 2
-                wrapMode: Text.WordWrap
-            }
-
-            Text {
-                visible: ov.st === "executing" && backend.steps.length > 0
-                text: backend.steps.length > 0 ? (backend.steps.filter(s => s.status !== "running").length + 1) + " / " + backend.steps.length : ""
-                color: Theme.muted
-                font.pixelSize: 12
+                maximumLineCount: important ? 3 : 1
+                wrapMode: important ? Text.WordWrap : Text.NoWrap
             }
 
             Pill_ {
@@ -103,9 +100,15 @@ Window {
                 onClicked: backend.answerConfirm(true)
             }
             Pill_ {
-                visible: ["executing", "thinking", "transcribing", "loading", "confirm", "speaking", "listening"].indexOf(ov.st) >= 0
+                visible: ov.st === "confirm"
                 label: ov.t["act.cancel"]
-                onClicked: ov.st === "confirm" ? backend.answerConfirm(false) : backend.cancel()
+                onClicked: backend.answerConfirm(false)
+            }
+            Item {     // small cancel cross; a game has no use for it (the shortcut cancels too)
+                visible: !backend.gaming && (ov.working || ov.st === "listening" || ov.st === "speaking")
+                Layout.preferredWidth: 20; Layout.preferredHeight: 24
+                Icon { anchors.centerIn: parent; size: 16; path: "M7 7 L17 17 M17 7 L7 17"; color: xma.containsMouse ? Theme.text : Theme.muted }
+                MouseArea { id: xma; anchors.fill: parent; hoverEnabled: true; onClicked: backend.cancel() }
             }
         }
     }
@@ -115,9 +118,9 @@ Window {
         property color fg
         property color bg
         anchors.centerIn: parent
-        width: 30; height: 30; radius: 15
+        width: 24; height: 24; radius: 12
         color: bg
-        Text { anchors.centerIn: parent; text: parent.glyph; color: parent.fg; font.bold: true; font.pixelSize: 15 }
+        Text { anchors.centerIn: parent; text: parent.glyph; color: parent.fg; font.bold: true; font.pixelSize: 13 }
     }
     component Pill_: Rectangle {
         id: p
@@ -125,9 +128,9 @@ Window {
         property color fill: Theme.border2
         property color fg: Theme.text
         signal clicked()
-        implicitWidth: lbl.implicitWidth + 30
-        implicitHeight: 36
-        radius: 18
+        implicitWidth: lbl.implicitWidth + 24
+        implicitHeight: 28
+        radius: 14
         color: pma.containsMouse ? Qt.lighter(fill, 1.25) : fill
         Text { id: lbl; anchors.centerIn: parent; text: p.label; color: p.fg; font.pixelSize: 13; font.weight: Font.DemiBold; font.family: Theme.fontFor(p.label) }
         MouseArea { id: pma; anchors.fill: parent; hoverEnabled: true; onClicked: p.clicked() }

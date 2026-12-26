@@ -110,6 +110,7 @@ class Backend(QObject):
         self._apps: list[dict] = []
         self._mics: list[dict] = []
         self._dashboard_active = False
+        self._gaming = False             # a full-screen window was in front when the command began
         self._by_shortcut = False        # the running command was started with the global shortcut
         self._capturing = False          # Settings is waiting for the new shortcut
         self._capture_text = ""
@@ -382,6 +383,7 @@ class Backend(QObject):
         self._hide_timer.stop()
         self._cancel = threading.Event()
         self._stop_rec = threading.Event()
+        self._gaming = foreground_is_fullscreen()
         self._set(state=state, transcript="", reply="", steps=[], confirm_text="")
 
     def _start_voice(self) -> None:
@@ -1053,6 +1055,7 @@ class Backend(QObject):
     recent = Property("QVariantList", _g("recent"), notify=convChanged)
     conversation = Property("QVariantList", _g("conversation"), notify=convChanged)
     confirmText = Property(str, _g("confirm_text"), notify=changed)
+    gaming = Property(bool, _g("gaming"), notify=changed)
     capturing = Property(bool, _g("capturing"), notify=changed)
     captureText = Property(str, _g("capture_text"), notify=changed)
     hotkeyError = Property(str, _g("hotkey_error"), notify=changed)

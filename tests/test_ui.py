@@ -110,6 +110,21 @@ def test_overlay_is_not_left_see_through_when_called_again_while_fading(ui):
     assert overlay.isVisible() and capsule.opacity() == 1
 
 
+def test_overlay_stays_small(ui, monkeypatch):
+    b, _main, overlay, warnings = ui
+    monkeypatch.setattr(bridge, "foreground_is_fullscreen", lambda: True)
+    b.hotkey.on_press()
+    QTest.qWait(30)
+    assert overlay.width() <= 150 and overlay.height() <= 48
+    b._set(state="thinking", transcript="كلام طويل " * 30)
+    QTest.qWait(30)
+    assert overlay.width() <= 60         # in a game: only the spinner
+    b._set(state="done", reply="رد طويل " * 40)
+    QTest.qWait(30)
+    assert overlay.width() <= 350 and overlay.height() <= 48
+    assert not warnings
+
+
 def test_new_shortcut_is_pressed_not_typed(ui):
     b, main, _o, warnings = ui
     toasts = []

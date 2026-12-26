@@ -76,7 +76,7 @@ def attach_overlay(app, overlay) -> None:
             return
         area = screen.availableGeometry()
         overlay.setScreen(screen)
-        overlay.setPosition(area.x() + (area.width() - overlay.width()) // 2, area.y() + 24)
+        overlay.setPosition(area.x() + (area.width() - overlay.width()) // 2, area.y() + 8)
 
     def overlay_shown(visible: bool) -> None:
         if not visible:
@@ -94,6 +94,7 @@ def attach_overlay(app, overlay) -> None:
 
     place_overlay()
     overlay.visibleChanged.connect(overlay_shown)
+    overlay.widthChanged.connect(place_overlay)      # it grows and shrinks with its words: stay centred
 
 
 def main() -> int:
