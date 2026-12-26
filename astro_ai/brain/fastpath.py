@@ -78,7 +78,7 @@ _WHOLE: list[tuple[str, str, dict]] = [
      r"|(سو|سوي|شغل) (ال)?كتم (ال)?مايك|mute( me| mic| microphone)", "discord_voice", {"action": "mute"}),
     (_UNDO + r" (ال)?(ميوت|كتم (ال)?مايك)|(افتح|شغل) (ال)?(مايك|مايكي|مايكروفون)|unmute( me| mic| microphone)",
      "discord_voice", {"action": "unmute"}),
-    (_DO + r"(ال)?(ديفن|دفن)|deafen( me)?", "discord_voice", {"action": "deafen"}),
+    (_DO + r"(ال)?(ديفن|دفن|ديفند|defend|deafen)|deafen( me)?", "discord_voice", {"action": "deafen"}),
     (_UNDO + r" (ال)?(ديفن|دفن)|undeafen( me)?", "discord_voice", {"action": "undeafen"}),
     (r"(مين|من) (اللي )?(في|ب|موجود في) ?(ال)?روم|who.?s in (voice|room)", "discord_voice_members", {}),
     (r"(طف|طفي|اطفي|سكر|قفل) " + _PC + r"|(shut ?down|turn off)( pc| computer)?", "power_action", {"action": "shutdown"}),
@@ -468,14 +468,97 @@ def _youtube(text: str) -> ToolCall | None:
     return ToolCall(None, "play_youtube", {"query": m.group(1)})
 
 
+_DC = r"(?:(?:في|من|علي|حق|ب|on|in) )?(?:ال)?(?:ديسكورد?|دسكورد?|discord)"
+_SHARE = (r"(?:(?:ال)?مشارك[هت] (?:ال)?(?:شاشه|شاشتي|سكرين)|(?:ال)?(?:شير|شيار|شر|share) ?(?:ال)?(?:سكرين|سكرن|screen)"
+          r"|(?:ال)?(?:سكرين|screen) ?(?:شير|share))")
+_SHARE_ON = {"افتح", "افتحي", "شغل", "شغلي", "سو", "سوي", "ابدا", "شارك", "حط", "فعل", "start", "open"}
+_SHARE_OFF = {"طف", "طفي", "طفل", "اطفي", "طب", "تفي", "بفي", "بند", "بندي", "سكر", "قفل", "كفل", "اقفل", "اغلق", "وقف",
+              "وقفي", "الغ", "الغي", "انهي", "شيل", "stop", "close", "end"}
+_ORDINAL = {"رئيسيه": "", "اساسيه": "", "main": "", "اولي": "1", "واحد": "1", "وحده": "1", "ثانيه": "2", "اثنين": "2",
+            "ثالثه": "3", "ثلاثه": "3", "رابعه": "4", "اربعه": "4", "1": "1", "2": "2", "3": "3", "4": "4"}
+_TENS = {"عشره": 10, "عشرين": 20, "ثلاثين": 30, "اربعين": 40, "خمسين": 50, "ستين": 60, "سبعين": 70, "ثمانين": 80,
+         "تسعين": 90, "ميه": 100, "مايه": 100, "ميتين": 200}
+
+
+_ROOM = r"(?: (?:اللي )?(?:في|ب|من) ?(?:ال)?(?:روم|قناه|مكالمه)| (?:in|from) (?:the )?(?:room|voice))"
+# not one person: several, the user, or something else that can be muted or made louder
+_NOT_ONE = {"كل", "كلهم", "جميع", "ناس", "انا", "نفسي", "من", "في", "سيرفر", "روم", "واحد", "احد", "all", "everyone", "me",
+            "from", "server", "مايك", "مايكي", "مايكروفون", "سماعه", "صوت", "لعبه", "العاب", "اغنيه", "اغاني", "مقطع",
+            "فيديو", "موسيقي", "متصفح", "يوتيوب", "جهاز", "كمبيوتر", "كومبيوتر", "بي", "نظام", "ويندوز", "برنامج", "تطبيق",
+            "ديسكورد", "دسكورد", "تلفزيون", "تنبيهات", "اشعارات", "هذا", "اضاءه", "شاشه", "ميوت", "كتم", "الي",
+            "شوي", "شويه", "قليل", "كثير", "مره", "اخر"}
+_LEVEL = "|".join(sorted(_TENS, key=len, reverse=True))
+
+
+def _one(name: str, index) -> bool:
+    words = name.split()
+    return (1 <= len(words) <= 2 and not any(_bare(w) in _NOT_ONE or w in _TENS or re.search(r"\d", w) for w in words) and _bare(name) not in _APPS
+            and not (len(words) == 2 and words[1].startswith("و")) and not _installed(name, index))
+
+
+def _person(said: str, index) -> ToolCall | None:
+    """Something done to ONE other person in the room: out of it, muted, louder or quieter. When nobody there
+    has such a name nothing happens, and the AI looks at the sentence again."""
+    m = re.fullmatch(rf"(?:اطرد|اطردي|kick) (.+?){_ROOM}?", said) \
+        or re.fullmatch(rf"(?:طرد|اترد|اطري|اتري|طلع|طلعي|خرج|افصل) (.+?){_ROOM}", said)
+    if m:
+        return ToolCall(None, "discord_disconnect_member", {"member": m.group(1)}) if _one(m.group(1), index) else None
+    said = re.sub(rf"{_ROOM}(?= |$)", "", said)
+    everyone = r"(?P<all> (?:علي|عند|عن)? ?(?:ال|لل)كل| من (?:ال)?سيرفر| for everyone)?"
+    for on, rx in ((False, r"(?:فك|فكي|شيل|شيلي|الغ|الغي|الغاء) (?:ال)?(?:ميوت|كتم) (?:(?:عن|من|علي|حق) )?(?:صوت )?(?P<who>.+?)"),
+                   (False, r"unmute (?P<who>.+?)"),
+                   (True, r"(?:(?:سو|سوي|حط|حطي|عط|اعط|عطي) )?(?:ال)?ميوت (?:(?:علي|عن) )?(?P<who>.+?)"),
+                   (True, r"(?:اكتم|اكتمي|سكت|سكتي) (?:(?:ال)?صوت )?(?P<who>.+?)"),
+                   (True, r"(?:حط|عط|اعط|عطي) (?P<who>.+?) ميوت"), (True, r"mute (?P<who>.+?)")):
+        if m := re.fullmatch(rx + everyone, said):
+            who = m.group("who")
+            if re.match(r"(?:سو|سوي|عط|اعط|حط)?.*ميوت ل", said) and who.startswith("ل") and len(who) > 3:
+                who = re.sub(r"^(?:لل|ل)", "", who)            # "ميوت لفلان"
+            if not _one(who, index):
+                return None
+            return ToolCall(None, "discord_member_mute", {"member": who, "muted": on} | ({"everyone": True} if m.group("all") else {}))
+    m = re.fullmatch(rf"(?:(\w+) )?(?:ال)?صوت (.+?)(?: (?:(?:الي|علي) )?(?:ل|ال)?(\d{{1,3}}|{_LEVEL}) ?(?:%|بالميه|في الميه)?)?"
+                     r"(?: (شوي|شويه|قليل|كثير|مره|للاخر|(?:علي|الي) الاخر))?", said)
+    if not m or m.group(1) not in _UP | _DOWN | _SET | {None} or not _one(m.group(2), index):
+        return None
+    who, much, up = m.group(2), m.group(4) or "", m.group(1) in _UP
+    if m.group(3):
+        level = int(m.group(3)) if m.group(3).isdigit() else _TENS[m.group(3)]
+        return ToolCall(None, "discord_member_volume", {"member": who, "level": level}) if level <= 200 and not much else None
+    if m.group(1) not in _UP | _DOWN:
+        return None
+    if much.endswith("اخر"):
+        return ToolCall(None, "discord_member_volume", {"member": who, "level": 200 if up else 0})
+    step = 10 if much in ("شوي", "شويه", "قليل") else 50 if much else 20
+    return ToolCall(None, "discord_member_volume", {"member": who, "change": step if up else -step})
+
+
+def _discord(text: str, index=None) -> ToolCall | None:
+    """Screen sharing in the many ways it is said and heard, and the volume of one person in the room."""
+    inside = re.sub(rf"(?:^| ){_DC}(?= |$)", " ", text)
+    said = " ".join(inside.split())
+    m = re.fullmatch(rf"(?:(\S+) )?(?:في )?{_SHARE}(?: (?:علي )?(?:لل|ل|ال)?(?:(?:شاشه|screen) )?(?:رقم )?(?:ال)?(\S+))?", said)
+    if m:
+        verb, screen = m.group(1), m.group(2)
+        if verb in _SHARE_OFF and not screen:
+            return ToolCall(None, "discord_stop_share", {})
+        if (verb is None or verb in _SHARE_ON) and (screen is None or screen in _ORDINAL):
+            return ToolCall(None, "discord_share_screen", {"target": f"screen {_ORDINAL.get(screen, '')}".strip()})
+        return None
+    return _person(said, index)
+
+
 def _discord_with_name(text: str, raw: str, index) -> ToolCall | None:
     """Joining a room by name, or sharing one app."""
-    m = re.fullmatch(r"(?:ادخل|دخلني|ادخلني|خش|join) (?:ال)?(?:روم|قناه|room) (?:(?:ال)?(?:ديسكورد|دسكورد|discord) )?(.+)", text)
+    text = re.sub(rf" {_DC}(?= |$)", "", text)
+    m = re.fullmatch(r"(?:ادخل|دخلني|ادخلني|خش|خشر|انتقل|انقلني|ودني|وديني|join) (?:(?:الي|علي|في) )?(?:ال|لل|ل)?(?:روم|رمو|قناه|room)"
+                     r"(?: (?:ال)?صوت(?:ي|يه)?)? (.+)", text)
     if m:
         words = m.group(1).split()
         if len(words) > 2 or any(w.startswith("و") and len(w) > 3 for w in words):
             return None                       # maybe a second request
-        said = re.sub(r"[.,،!؛;:]+", " ", raw).split()[-len(words):]   # the name exactly as said
+        heard = {_fold(w): w for w in re.sub(r"[.,،!؛;:]+", " ", raw).split()}
+        said = [heard.get(w, w) for w in words]                        # the name exactly as said
         return ToolCall(None, "discord_join_voice", {"channel": " ".join(said)})
     m = re.fullmatch(r"(?:شارك|شير|share) (.+)", text)
     app = _installed(m.group(1), index) if m else None
@@ -534,7 +617,7 @@ def understand(text: str, index=None, custom_themes: dict | None = None, modes: 
     if call := _mode(t, modes or [], index) or _mode(t, modes or [], index, plain=True):
         return call
     call = (_volume(t, index) or _theme(t, custom_themes or {}) or _lighting(words) or _move(t, index)
-            or _discord_with_name(t, text, index) or _last(t) or _playlist(t) or _youtube(t) or _search(t) or _window(t, index) or _close(t, index)
+            or _discord(t, index) or _discord_with_name(t, text, index) or _last(t) or _playlist(t) or _youtube(t) or _search(t) or _window(t, index) or _close(t, index)
             or _launch(t, index) or _site(t))
     if call:
         return call

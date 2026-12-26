@@ -61,7 +61,9 @@ AR_LABELS = {
     "discord_join_voice": lambda a: f"دخول روم {a.get('channel', '')}",
     "discord_leave_voice": lambda a: "خروج من الروم",
     "discord_voice_members": lambda a: "مين في الروم",
-    "discord_member_volume": lambda a: f"صوت {a.get('member', '')} {a.get('level', '')}%",
+    "discord_member_volume": lambda a: f"صوت {a.get('member', '')} " + _amount(a),
+    "discord_member_mute": lambda a: f"{'ميوت' if a.get('muted') else 'شيل الميوت عن'} {a.get('member', '')}",
+    "discord_disconnect_member": lambda a: f"طرد {a.get('member', '')} من الروم",
     "discord_share_screen": lambda a: "مشاركة " + ("الشاشة" if (a.get("target") or "screen").lower()
                                                    .startswith("screen") else a.get("target", "")),
     "discord_stop_share": lambda a: "إيقاف المشاركة",
@@ -229,6 +231,12 @@ def register_system_tools(registry: ToolRegistry, index: AppIndex | None = None)
             "leave_unconfirmed": "pressed Disconnect but Discord still shows a voice connection",
             "members_not_found": "could not read the members of your voice channel",
             "member_not_found": "nobody in your voice channel matches that name",
+            "member_ambiguous": "several people in the room have a name like that; ask the user which one",
+            "menu_not_found": "Discord's menu for that person did not open",
+            "not_allowed": "Discord does not offer that for this person: the user lacks the permission in this server",
+            "is_self": "that is the user, not another person",
+            "mute_unconfirmed": "pressed mute, but Discord did not change",
+            "kick_unconfirmed": "pressed Disconnect, but that person still shows in the room",
             "volume_slider_not_found": "Discord's user-volume slider did not appear (you cannot change "
                                        "your own volume this way)",
             "share_button_not_found": "could not find Discord's Share Your Screen button",
@@ -239,7 +247,26 @@ def register_system_tools(registry: ToolRegistry, index: AppIndex | None = None)
             "stop_unconfirmed": "could not confirm the stream stopped",
         }.get(code, str(exc))
         data = {"options": [x.strip() for x in extra.split("|") if x.strip()]} if extra else {}
-        return ToolResult(False, why, data=data)
+        ar = {      # what is known, said at once; the others have options the AI can look through
+            "window_closed": "نافذة الديسكورد مو مفتوحة، افتحها وعيد الأمر.",
+            "not_connected": "انت مو داخل روم في الديسكورد.",
+            "no_server_open": "الديسكورد على صفحة الرسائل، افتح السيرفر وعيد الأمر.",
+            "controls_not_found": "ما لقيت أزرار الصوت في الديسكورد.",
+            "not_clickable": "الزر مو ظاهر في الديسكورد، شوف نافذته.",
+            "join_unconfirmed": "ضغطت على الروم وما دخل، يمكن مقفل أو مليان.",
+            "menu_not_found": "ما فتحت قائمة الشخص في الديسكورد.",
+            "not_allowed": f"ما عندك صلاحية على {extra} في هذا السيرفر.",
+            "is_self": "هذا انت، مو شخص ثاني.",
+            "mute_unconfirmed": f"ضغطت ميوت على {extra}، بس ما تغير شي.",
+            "kick_unconfirmed": f"ضغطت طرد، بس {extra} باقي ظاهر في الروم.",
+            "leave_unconfirmed": "ضغطت خروج، بس الديسكورد باقي يبين إنك في الروم.",
+            "share_button_not_found": "ما لقيت زر مشاركة الشاشة في الديسكورد.",
+            "already_sharing": "انت مشارك الشاشة من قبل.",
+            "picker_not_found": "ضغطت مشاركة الشاشة أكثر من مرة وما فتحت نافذتها في الديسكورد.",
+            "share_unconfirmed": "اخترت الشاشة، بس ما تأكدت إن البث بدأ.",
+            "stop_unconfirmed": "ضغطت إيقاف، بس ما تأكدت إن البث وقف.",
+        }.get(code)
+        return ToolResult(False, why, data=data, said={"ar": ar, "en": why[0].upper() + why[1:] + "."} if ar else None)
 
     def discord_voice(a: dict, ctx: ToolContext) -> ToolResult:
         from . import discord as dc
@@ -317,19 +344,63 @@ def register_system_tools(registry: ToolRegistry, index: AppIndex | None = None)
     def discord_member_volume(a: dict, ctx: ToolContext) -> ToolResult:
         from . import discord as dc
 
+        if "level" not in a and not a.get("change"):
+            return ToolResult(False, "give level or change")
         try:
-            name, now = dc.set_member_volume(a["member"], a["level"])
+            name, want, now = dc.set_member_volume(a["member"], a.get("level"), a.get("change") or 0)
         except dc.DiscordError as exc:
             return dc_error(exc)
-        ok = abs(now - a["level"]) <= 2
-        return ToolResult(ok, f"{name}'s volume is {now}%", verified=ok)
+        ok = abs(now - want) <= 2
+        return ToolResult(ok, f"{name}'s volume is {now}%", verified=ok,
+                          said={"ar": f"تم، صوت {name} صار {now}%." if ok else f"صوت {name} ما تغير، باقي {now}%.",
+                                "en": f"Done, {name} is at {now}%." if ok else f"{name}'s volume did not change, it is {now}%."})
 
     add("discord_member_volume", "Change how loud ONE person in your Discord voice channel is for you "
-        "(Discord's per-user volume, 0-200, 100 = normal). 'Lower X' without a number: 50. "
-        "Use discord_voice_members first if unsure of the name.",
+        "(Discord's per-user volume, 0-200, 100 = normal): level for an exact value, change for louder / quieter "
+        "without a number (20 / -20; a bit 10, a lot 50).",
         _obj({"member": {"type": "string", "maxLength": 100},
-              "level": {"type": "integer", "minimum": 0, "maximum": 200}}, ["member", "level"]),
-        discord_member_volume, lambda a: f"{a.get('member', '')} volume {a.get('level', '')}%")
+              "level": {"type": "integer", "minimum": 0, "maximum": 200},
+              "change": {"type": "integer", "minimum": -200, "maximum": 200}}, ["member"]),
+        discord_member_volume, lambda a: f"{a.get('member', '')} volume {a.get('level', a.get('change', ''))}%")
+
+    def discord_member_mute(a: dict, ctx: ToolContext) -> ToolResult:
+        from . import discord as dc
+
+        on, everyone = a["muted"], bool(a.get("everyone"))
+        try:
+            name, already = dc.mute_member(a["member"], on, everyone)
+        except dc.DiscordError as exc:
+            return dc_error(exc)
+        ar = f"{name} عليه ميوت" if on else f"شلت الميوت عن {name}"
+        en = f"{name} is muted" if on else f"{name} is not muted any more"
+        return ToolResult(True, f"{en} {'for everybody' if everyone else 'for the user only'}", verified=True,
+                          said={"ar": ("من قبل كذا، " if already else "تم، ") + ar
+                                      + ((" للكل." if everyone else " عندك.") if on else "."),
+                                "en": ("Already so: " if already else "Done, ") + en
+                                      + ((" for everybody." if everyone else " for you.") if on else ".")})
+
+    add("discord_member_mute", "Mute or unmute ONE other person in the Discord voice room the user is in. Normally only "
+        "the user stops hearing them. everyone=true mutes them for the whole server: only when the user says so "
+        "('للكل', 'سيرفر ميوت'). For the user's own microphone use discord_voice.",
+        _obj({"member": {"type": "string", "maxLength": 100}, "muted": {"type": "boolean"},
+              "everyone": {"type": "boolean"}}, ["member", "muted"]),
+        discord_member_mute, lambda a: f"{'Mute' if a.get('muted') else 'Unmute'} {a.get('member', '')}")
+
+    def discord_disconnect_member(a: dict, ctx: ToolContext) -> ToolResult:
+        from . import discord as dc
+
+        try:
+            name = dc.disconnect_member(a["member"])
+        except dc.DiscordError as exc:
+            return dc_error(exc)
+        return ToolResult(True, f"'{name}' was disconnected from the voice room", verified=True,
+                          said={"ar": f"تم، طلعت {name} من الروم.", "en": f"Done, {name} is out of the room."})
+
+    add("discord_disconnect_member", "Put ONE other person out of the Discord voice room the user is in "
+        "('اطرد فلان من الروم'); they can join again. Only when the user clearly asks for it and names the person. "
+        "It never removes anyone from the server and never bans.",
+        _obj({"member": {"type": "string", "maxLength": 100}}, ["member"]),
+        discord_disconnect_member, lambda a: f"Disconnect {a.get('member', '')} from the room")
 
     def discord_share(a: dict, ctx: ToolContext) -> ToolResult:
         from . import discord as dc

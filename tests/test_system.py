@@ -207,6 +207,7 @@ def test_discord_member_name_strips_status():
     assert dc.member_name("Nova✨, Server Deafened") == "Nova✨"
     assert dc.member_name("Ali, Muted, Streaming") == "Ali"
     assert dc.member_name("someone") == "someone"
+    assert dc.member_name("Nova✨, Muted by you") == "Nova✨"
 
 
 def test_discord_arabic_spoken_member_names():
@@ -260,3 +261,60 @@ def test_every_step_label_has_arabic(registry):
         assert isinstance(label, dict), tool.name
         assert re.search(r"[؀-ۿ]", label["ar"]), (tool.name, label)
         assert label["en"] and not re.search(r"[؀-ۿ]", label["en"]), tool.name
+
+
+def test_discord_names_inside_tags():
+    from astro_ai.system import discord as dc
+    assert dc.name_score("طارق", "! ABC | TARIQ") >= 70
+    assert dc.name_score("فيلكس", "! 𝑭𝑬𝑳𝑰𝑿🌙") >= 70
+    assert dc.name_score("طارق", "! ABC | Nova") < 70
+
+
+def test_discord_clicks_again_when_a_click_is_swallowed(monkeypatch):
+    from astro_ai.system import discord as dc
+    clicks, state = [], {"open": False, "works_from": 2}
+
+    def click(win, ctrl):
+        clicks.append(ctrl)
+        state["open"] = len(clicks) >= state["works_from"]
+        return True
+    monkeypatch.setattr(dc, "_click", click)
+    assert dc._click_until(None, lambda: "btn", lambda: state["open"], (0.05, 0.05, 0.05)) and len(clicks) == 2
+    clicks.clear()
+    state.update(open=False, works_from=1)
+    assert dc._click_until(None, lambda: "btn", lambda: state["open"], (0.05, 0.05)) and len(clicks) == 1
+    clicks.clear()
+    state.update(open=False, works_from=9)
+    assert dc._click_until(None, lambda: "btn", lambda: state["open"], (0.05, 0.05)) is None and len(clicks) == 2
+    monkeypatch.setattr(dc, "_click", lambda win, ctrl: False)
+    with pytest.raises(dc.DiscordError, match="not_clickable"):
+        dc._click_until(None, lambda: "btn", lambda: False, (0.05,))
+
+
+def test_discord_names_heard_in_arabic():
+    from astro_ai.system import discord as dc
+    for said, shown in (("راكان", "RAKAN⁹⁹☕"), ("الراكان", "RAKAN⁹⁹☕"), ("خالد", "khaled_x"), ("علي", "Ali"), ("احمد", "Ahmed"),
+                        ("محمد", "Mohammed"), ("سعد", "Saad99"), ("تركي", "Turki"), ("عمر", "Omar"), ("نوفا", "نوفا ⚡")):
+        assert dc.name_score(said, shown) >= 78, (said, shown, dc.name_score(said, shown))
+    for said, shown in (("احمد", "Mohammed"), ("محمد", "Ahmed"), ("علي", "Waleed"), ("زرافة", "EXTRA")):
+        assert dc.name_score(said, shown) < 78, (said, shown, dc.name_score(said, shown))
+
+
+def test_discord_disconnects_only_the_one_person_meant():
+    from astro_ai.system import discord as dc
+    assert dc.pick_member("نوفا", ["someone", "! ABC | Nova"]) == 1
+    with pytest.raises(dc.DiscordError, match="member_not_found"):
+        dc.pick_member("نوفا", ["someone", "other"])
+    with pytest.raises(dc.DiscordError, match="member_ambiguous"):
+        dc.pick_member("نوفا", ["Nova", "Nova2"])
+    assert not any("kick" in v or "ban" in v for v in dc.MENU.values())
+
+
+def test_discord_disconnect_without_permission_is_said_plainly(registry, monkeypatch):
+    from astro_ai.system import discord as dc
+
+    def no(member):
+        raise dc.DiscordError("not_allowed:Nova")
+    monkeypatch.setattr(dc, "disconnect_member", no)
+    r = registry.get("discord_disconnect_member").handler({"member": "نوفا"}, None)
+    assert not r.ok and "Nova" in r.said["ar"] and "صلاحية" in r.said["ar"]

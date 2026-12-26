@@ -24,12 +24,15 @@ Discord's accessibility names used here (English client):
 from __future__ import annotations
 
 import ctypes
+import logging
 import re
 import time
 from contextlib import contextmanager
 from dataclasses import dataclass
 
 from rapidfuzz import fuzz
+
+log = logging.getLogger(__name__)
 
 # Button names in the English and Arabic Discord clients.
 LABELS = {
@@ -274,6 +277,29 @@ def _click(win, ctrl, right: bool = False, rx: float = 0.5, ry: float = 0.5) -> 
     return True
 
 
+def _click_until(win, find, done, waits: tuple[float, ...], before_retry=None, right: bool = False):
+    """Click what find() returns until done() is truthy (returned); None when it never was. Discord
+    sometimes swallows a click, mostly the first after a while (the same command, said again, then
+    worked): so look, and click once more, instead of giving up."""
+    clicked = False
+    for i, wait in enumerate(waits):
+        if i:
+            if before_retry:
+                before_retry()
+            if got := _until(done, 0):
+                return got
+            log.info("discord: click %d had no effect, clicking again", i)
+        ctrl = find()
+        if ctrl is None or not (_click(win, ctrl, right=True) if right else _click(win, ctrl)):
+            continue
+        clicked = True
+        if got := _until(done, wait, poll=0.04):
+            return got
+    if not clicked:
+        raise DiscordError("not_clickable")
+    return None
+
+
 def _wheel(win, ctrl, notches: int) -> bool:
     """Scroll the list under ctrl (positive = up) without touching the real mouse."""
     import win32api
@@ -353,9 +379,10 @@ def set_voice(kind: str, on: bool) -> tuple[bool, bool]:
             raise DiscordError("controls_not_found")
         before = bool(_state(btn))
         if before != on:
-            if not _click(win, btn):
-                raise DiscordError("not_clickable")
-            _until(lambda: _state(btn) == on, 1.5, poll=0.05)
+            def now():
+                return _voice_buttons(win).get(kind)
+            _click_until(win, now, lambda: _state(now()) == on, (0.9, 1.5))
+            btn = now() or btn
         return before, bool(_state(btn))
 
 
@@ -523,10 +550,11 @@ def join_voice(query: str, server: str = "", timeout_s: float = 6.0) -> tuple[st
             raise DiscordError("no_match:" + " | ".join(seen[:10]))
         if current is not None and _plain(hit.name) == _plain(_name(current).rsplit(" / ", 1)[0]):
             return _name(current), []
-        if not _click(win, btn):
-            raise DiscordError("not_clickable")
-        link = _until(lambda: (lambda l: l if l and _plain(hit.name) in _plain(_name(l)) else None)(
-            _channel_link(win)), timeout_s, poll=0.15)
+        def joined():
+            link = _channel_link(win)
+            return link if link and _plain(hit.name) in _plain(_name(link)) else None
+        link = _click_until(win, lambda: btn if _name(btn) else _find_voice_channel(win, query)[0], joined,
+                            (2.0, max(2.0, timeout_s - 2.0)))
         if link is not None:
             return _name(link), []
         link = _channel_link(win)
@@ -542,16 +570,14 @@ def leave_voice() -> str:
         if link is None:
             return ""
         was = _name(link)
-        if not _click(win, _disconnect_button(win)):
-            raise DiscordError("not_clickable")
-        if _until(lambda: _disconnect_button(win) is None, 4.0, poll=0.1):
+        if _click_until(win, lambda: _disconnect_button(win), lambda: _disconnect_button(win) is None, (1.5, 2.5)):
             return was
         raise DiscordError("leave_unconfirmed")
 
 
 # --------------------------------------------------------- member volume ---
 _MEMBER_STATUS = re.compile(r"(?:,\s*(?:server\s+)?(?:muted|deafened|streaming|live|video|speaking|"
-                            r"camera on|screen share)\s*)+$", re.I)
+                            r"camera on|screen share)(?:\s+by you)?\s*)+$", re.I)
 
 
 def member_name(label: str) -> str:
@@ -574,13 +600,32 @@ def _skeleton(s: str) -> str:
     return re.sub(r"[aeiouy\s]+", "", s.lower())
 
 
+_SAME_SOUND = str.maketrans({"v": "f", "p": "b", "q": "k", "c": "k", "g": "k", "j": "k", "z": "s", "y": "i", "w": "o",
+                             "0": "o", "1": "i", "3": "e", "4": "a", "5": "s", "7": "h"})
+
+
+def _sounds(s: str) -> str:
+    """Latin letters by sound, so that one name written in two alphabets looks alike."""
+    s = s.replace("ph", "f").replace("ck", "k").replace("x", "ks").translate(_SAME_SOUND)
+    return re.sub(r"(.)\1+", r"\1", s)
+
+
 def name_score(spoken: str, name: str) -> float:
-    """How well a spoken name ('نوفا') matches a Discord display name ('Nova✨')."""
+    """How well a spoken name ('نوفا') matches a Discord display name ('Nova✨', '! ABC | NOVA')."""
     q, n = _plain(spoken), _plain(name)
-    best = fuzz.WRatio(q, n)
-    if re.search(r"[؀-ۿ]", q) and not re.search(r"[؀-ۿ]", n):
-        t = _translit(q)
-        best = max(best, fuzz.WRatio(t, n), fuzz.ratio(_skeleton(t), _skeleton(n)) - 5)
+    if len(q) > 4 and q.startswith("ال") and not re.search(r"(^| )ال", n):
+        q = q[2:]                            # "الراكان"
+    if not q or not n:
+        return 0.0
+    # partial matches of a very short name fit almost anything
+    best = fuzz.WRatio(q, n) if min(len(q), len(n)) > 3 else fuzz.ratio(q, n)
+    t = _sounds(_translit(q))
+    words = [_sounds(_translit(w)) for w in re.sub(r"_|\d+(?= |$)", " ", n).split()]
+    for w in [*words, "".join(words)]:
+        if len(w) >= 3 and len(t) >= 3:
+            a, b = _skeleton(t), _skeleton(w)
+            bones = fuzz.ratio(a, b) if len(a) >= 2 and len(b) >= 2 else fuzz.ratio(t, w) - 20
+            best = max(best, (bones + fuzz.ratio(t, w)) / 2)
     return best
 
 
@@ -656,42 +701,125 @@ def volume_keys(percent: int) -> list[str]:
     return ["home"] + ["pageup"] * (p // 20) + ["right"] * (p % 20)
 
 
-def set_member_volume(member: str, percent: int) -> tuple[str, int]:
-    """Set a voice member's volume (Discord's 0-200 % slider). Returns (member, new value)."""
-    percent = max(0, min(200, int(percent)))
+def pick_member(spoken: str, names: list[str], sure: int = 78) -> int:
+    """Index of the one member meant; never a guess between two people."""
+    scored = sorted(((name_score(spoken, n), i) for i, n in enumerate(names)), key=lambda x: (-x[0], x[1]))
+    if not scored or scored[0][0] < sure:
+        raise DiscordError("member_not_found:" + " | ".join(names[:8]))
+    if len(scored) > 1 and scored[0][0] - scored[1][0] < 6:
+        raise DiscordError("member_ambiguous:" + " | ".join(names[i] for s, i in scored[:4] if scored[0][0] - s < 6))
+    return scored[0][1]
+
+
+def _by_id(root, automation_id: str):
+    import uiautomation as auto
+
+    try:
+        cond = _iuia().CreatePropertyCondition(auto.PropertyId.AutomationIdProperty, automation_id)
+        el = root.Element.FindFirst(DESCENDANTS, cond)
+        return auto.Control.CreateControlFromElement(el) if el else None
+    except Exception:
+        return None
+
+
+# Entries of a person's menu, by Discord's own ids (the same in every language). "Kick" and "Ban" (out of
+# the server) are other entries: they are not here and are never touched.
+MENU = {"volume": "user-context-user-volume",       # missing in the user's own menu
+        "mute": "user-context-mute",                # only the user stops hearing them
+        "server_mute": "user-context-voice-mute",   # for everybody; only shown to those who may
+        "disconnect": "user-context-voice-disconnect"}
+
+
+def _menu_item(win, key: str, timeout: float = 0.0):
+    item = _until(lambda: _by_id(win, MENU[key]), timeout)
+    if item is not None and _client_point(win.NativeWindowHandle, item) is None:
+        try:
+            item.GetScrollItemPattern().ScrollIntoView(waitTime=0)      # a long menu in a small window
+        except Exception:
+            pass
+    return item
+
+
+@contextmanager
+def _member_menu(member: str):
+    """The menu of one person in the user's room, open: (window, their name, room). Closed again afterwards."""
     ct = _ct()
     with _uia():
         win = _window()
         _ready(win)
+        _close_stray_menu(win)               # the menu read below must be this person's
         link = _channel_link(win)
         if link is None:
             raise DiscordError("not_connected")
+        channel = _name(link)
         members = _members(win, link)
         if not members:
             raise DiscordError("members_not_found")
-        scored = sorted(((name_score(member, member_name(_name(c))), c) for c in members),
-                        key=lambda x: -x[0])
-        if scored[0][0] < 70:
-            raise DiscordError("member_not_found:" + " | ".join(member_name(_name(c)) for _, c in scored[:8]))
-        target = scored[0][1]
-        name = member_name(_name(target))
-        if not _click(win, target, right=True):
-            raise DiscordError("not_clickable")
-        slider = _first(win, ct.SliderControl, timeout=1.5)
-        if slider is None:
-            _press(win, "esc")
-            raise DiscordError("volume_slider_not_found")
+        names = [member_name(_name(c)) for c in members]
+        i = pick_member(member, names)
         try:
-            _click(win, slider, rx=0.02)   # focuses the slider (inside Discord only)
+            if _click_until(win, lambda: members[i], lambda: _first(win, ct.MenuControl), (0.9, 1.5), right=True) is None:
+                raise DiscordError("menu_not_found")
+            if _menu_item(win, "volume", 0.6) is None:
+                raise DiscordError("is_self")
+            yield win, names[i], channel
+        finally:
+            _close_stray_menu(win)
+
+
+def set_member_volume(member: str, percent: int | None = None, change: int = 0) -> tuple[str, int, int]:
+    """One person's volume for the user (Discord's 0-200 % slider), to `percent` or by `change`.
+    Returns (name, wanted, new value)."""
+    with _member_menu(member) as (win, name, _):
+        slider = _first(win, _ct().SliderControl, timeout=1.0)
+        if slider is None:
+            raise DiscordError("volume_slider_not_found")
+        if percent is None:
+            was = _slider_percent(slider)
+            if was is None:
+                raise DiscordError("volume_slider_not_found")
+            percent = was + change
+        percent = max(0, min(200, int(percent)))
+        for _ in range(2):
+            _click(win, slider, rx=0.02)     # focuses the slider (inside Discord only)
             time.sleep(0.1)
             _press(win, *volume_keys(percent))
-            _until(lambda: _slider_percent(slider) == percent, 1.0, poll=0.05)
-            now = _slider_percent(slider)
-        finally:
-            _press(win, "esc")
-            if not _until(lambda: _first(win, ct.SliderControl) is None, 0.8):
-                _press(win, "esc")
-        return name, int(now if now is not None else -1)
+            if _until(lambda: _slider_percent(slider) == percent, 1.0, poll=0.05):
+                break
+        now = _slider_percent(slider)
+        return name, percent, int(now if now is not None else -1)
+
+
+def mute_member(member: str, on: bool, everyone: bool = False) -> tuple[str, bool]:
+    """Mute one person for the user only, or in the server for everybody. Returns (name, was it so already)."""
+    key = "server_mute" if everyone else "mute"
+    with _member_menu(member) as (win, name, _):
+        item = _menu_item(win, key, 0.5)
+        if item is None:
+            raise DiscordError("not_allowed:" + name)
+        if _state(item) == on:
+            return name, True
+
+        def done() -> bool:
+            it = _by_id(win, MENU[key])
+            return it is not None and _state(it) == on
+        if not _click_until(win, lambda: _menu_item(win, key), done, (1.0, 1.5)):
+            raise DiscordError("mute_unconfirmed:" + name)
+        return name, False
+
+
+def disconnect_member(member: str) -> str:
+    """Put one person out of the voice room the user is in (they can come back). Returns the name."""
+    with _member_menu(member) as (win, name, channel):
+        if _menu_item(win, "disconnect", 0.5) is None:      # Discord only shows it to those who may
+            raise DiscordError("not_allowed:" + name)
+
+        def gone() -> bool:
+            there = [member_name(_name(c)) for c in member_buttons(win, channel)]
+            return bool(there) and name not in there
+        if not _click_until(win, lambda: _menu_item(win, "disconnect"), gone, (2.0, 2.0)):
+            raise DiscordError("kick_unconfirmed:" + name)
+        return name
 
 
 # ----------------------------------------------------------- screen share --
@@ -748,33 +876,47 @@ def start_share(target: str = "screen 1", timeout_s: float = 8.0) -> str:
             raise DiscordError("not_connected")
         if _sharing(win):
             raise DiscordError("already_sharing")
-        btn = _share_button(win)
-        if btn is None:
+        if _until(lambda: _share_button(win), 1.0) is None:
             raise DiscordError("share_button_not_found")
-        if not _click(win, btn):
-            raise DiscordError("not_clickable")
-        tab = _picker_tab(win, "screens" if whole else "apps")
+        which = "screens" if whole else "apps"
+
+        def unstick() -> None:       # it may have opened without showing up here: a second click would close it
+            _press(win, "esc")
+            time.sleep(0.25)
+        # it opens in 0.4-0.7 s, or not at all
+        tab = _click_until(win, lambda: _share_button(win), lambda: _picker_tab(win, which, timeout=0),
+                           (1.3, 1.6, 2.5), unstick)
         if tab is None:
             raise DiscordError("picker_not_found")
-        _click(win, tab)
-        sources = _until(lambda: _picker_sources(tab), 2.0, poll=0.1) or []
-        names = [_name(c) for c in sources]
-        idx = pick_source(names, target if not whole or re.search(r"\d", target) else "screen 1")
-        if idx is None:
+        want = target if not whole or re.search(r"\d", target) else "screen 1"
+        sources, names = [], []
+
+        def source():                # the other tab's list may still be showing, or the names still loading
+            nonlocal sources, names
+            sources = _picker_sources(tab)
+            names = [_name(c) for c in sources]
+            if whole and not any(re.match(r"(screen|الشاشة|شاشة) ?\d", n, re.I) for n in names):
+                return None
+            i = pick_source(names, want)
+            return None if i is None else (sources[i], names[i])
+        hit = _click_until(win, lambda: tab, source, (1.5, 1.5))
+        if hit is None:
             _press(win, "esc")
             raise DiscordError("source_not_found:" + " | ".join(names[:10]))
-        _click(win, sources[idx])
-        chosen = names[idx]
-        deadline = time.monotonic() + timeout_s
-        pressed_go = False
-        while time.monotonic() < deadline:
+        button, chosen = hit
+        _click(win, button)
+        start = time.monotonic()
+        pressed_go = again = False
+        while time.monotonic() - start < timeout_s:
             if _sharing(win):
                 return chosen
             if not pressed_go:
                 go = _first(win, _ct().ButtonControl, GO_LIVE_LABELS)
                 if go is not None:
                     pressed_go = _click(win, go)
-            time.sleep(0.15)
+                elif not again and time.monotonic() - start > 2 and _picker_tab(win, which, timeout=0) and (s := source()):
+                    again = _click(win, s[0])      # the picker is still waiting for a choice
+            time.sleep(0.08)
         raise DiscordError("share_unconfirmed")
 
 
@@ -790,8 +932,8 @@ def stop_share() -> bool:
                 return False          # "Share Your Screen" is there and off: nothing to stop, no waiting
             stop = _stop_stream_button(win, timeout=0.8)
         if stop is not None:
-            if not _click(win, stop):
-                raise DiscordError("not_clickable")
+            if _click_until(win, lambda: _stop_stream_button(win), lambda: not _sharing(win), (1.5, 2.5)):
+                return True
         else:
             btn = _share_button(win)
             if btn is None or not _state(btn):

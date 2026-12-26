@@ -111,3 +111,53 @@ def test_power_always_asks_first():
     r = ToolRegistry()
     register_system_tools(r)
     assert r.get("power_action").permission is Permission.CONFIRM
+
+
+@pytest.mark.parametrize("text,name,args", [
+    ("افتح مشاركة شاشة الشاشة الرئيسية.", "discord_share_screen", {"target": "screen"}),
+    ("افتح مشاركة شاشة الشاشة رقم واحد.", "discord_share_screen", {"target": "screen 1"}),
+    ("شير سكرين للشاشة الثانية", "discord_share_screen", {"target": "screen 2"}),
+    ("شير سكرين", "discord_share_screen", {"target": "screen"}),
+    ("شغل شير سكرين في الديسكورد", "discord_share_screen", {"target": "screen"}),
+    ("افتح مشاركة شاشة في الديسكور.", "discord_share_screen", {"target": "screen"}),
+    ("بنّد مشاركة الشاشة.", "discord_stop_share", {}),
+    ("بفّي مشاركة الشاشة.", "discord_stop_share", {}),
+    ("ادخل الروم الديوانية في Discord.", "discord_join_voice", {"channel": "الديوانية"}),
+    ("خش روم الديوانية في الديسكورد", "discord_join_voice", {"channel": "الديوانية"}),
+    ("انتقل إلى روم الاستراحة.", "discord_join_voice", {"channel": "الاستراحة"}),
+    ("حطني Defend في الDiscord.", "discord_voice", {"action": "deafen"}),
+    ("اطرد نوفا من روم الدسكورد.", "discord_disconnect_member", {"member": "نوفا"}),
+    ("اترى نوفا من روم الدسكورد.", "discord_disconnect_member", {"member": "نوفا"}),
+    ("طلع نوفا من الروم", "discord_disconnect_member", {"member": "نوفا"}),
+    ("اطرد نوفا", "discord_disconnect_member", {"member": "نوفا"}),
+    ("طلعني من الروم في الديسكورد", "discord_leave_voice", {}),
+    ("اكتم نوفا", "discord_member_mute", {"member": "نوفا", "muted": True}),
+    ("سو ميوت لنوفا في الروم", "discord_member_mute", {"member": "نوفا", "muted": True}),
+    ("سوي ميوت على نوفا في الديسكورد", "discord_member_mute", {"member": "نوفا", "muted": True}),
+    ("حط نوفا ميوت", "discord_member_mute", {"member": "نوفا", "muted": True}),
+    ("اكتم نوفا للكل", "discord_member_mute", {"member": "نوفا", "muted": True, "everyone": True}),
+    ("فك الميوت عن نوفا", "discord_member_mute", {"member": "نوفا", "muted": False}),
+    ("شيل الميوت عن نوفا للكل", "discord_member_mute", {"member": "نوفا", "muted": False, "everyone": True}),
+    ("فك الميوت", "discord_voice", {"action": "unmute"}),
+    ("سو ميوت", "discord_voice", {"action": "mute"}),
+    ("قلّل صوت ليان إلى عشرين.", "discord_member_volume", {"member": "ليان", "level": 20}),
+    ("قلّ الصوت طارق لثلاثين.", "discord_member_volume", {"member": "طارق", "level": 30}),
+    ("زيّد صوت طارق الى 50%", "discord_member_volume", {"member": "طارق", "level": 50}),
+    ("وطي صوت نوفا", "discord_member_volume", {"member": "نوفا", "change": -20}),
+    ("ارفع صوت نوفا شوي", "discord_member_volume", {"member": "نوفا", "change": 10}),
+    ("علّ صوت نوفا على الآخر", "discord_member_volume", {"member": "نوفا", "level": 200}),
+    ("خلي صوت نوفا في الروم 30%", "discord_member_volume", {"member": "نوفا", "level": 30}),
+    ("قلّل، صوت نوفا في الروم إلى ثلاثين.", "discord_member_volume", {"member": "نوفا", "level": 30}),
+    ("خلي صوت نوفا في Discord 200.", "discord_member_volume", {"member": "نوفا", "level": 200}),
+])
+def test_discord_as_people_say_it(text, name, args):
+    call = understand(text, INDEX)
+    assert call is not None and (call.name, call.args) == (name, args)
+
+
+@pytest.mark.parametrize("text", ["اطرد نوفا من السيرفر", "اطرد الكل من الروم", "لا تطرد نوفا من الروم",
+                                  "اطرد نوفا وطارق من الروم", "طلع نوفا", "لا تفتح مشاركة الشاشة", "بشير سكرين وسو ديفن",
+                                  "وقف مشاركة الشاشة الثانية وافتح الأولى", "خل صوت اللعبة 30",
+                                  "اكتم اللعبة", "نزل الصوت عشرين مرة", "اكتم الكل", "وطي صوت الأغنية", "نوفا"])
+def test_discord_never_guessed(text):
+    assert understand(text, INDEX) is None
